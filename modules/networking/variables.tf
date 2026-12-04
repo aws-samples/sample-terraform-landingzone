@@ -234,6 +234,12 @@ variable "vpcs" {
       hosted_zone_name = optional(string, null) # zone name override, needs central
       tags             = optional(map(string), {})
     })), [])
+    # IPv4 ranges outside this module that may reach the interface endpoints
+    # of this VPC through the module's default endpoint security group (HTTPS).
+    # The VPC's own CIDR and the CIDR of every VPC with use_central_endpoints
+    # are admitted without being listed here; a configured CIDR of either kind
+    # that is listed anyway gets one rule, not two. Needs interface_endpoints.
+    interface_endpoint_allowed_cidrs = optional(list(string), [])
     # NACLs. Each rule names its traffic through exactly one of three forms:
     # an IPv4 CIDR (cidr_block), an IPv6 CIDR (ipv6_cidr_block) or a subnet
     # selector (source on inbound rules, destination on outbound rules) that
@@ -931,6 +937,26 @@ variable "vpcs" {
       ]
     ]))
     error_message = "Each interface_endpoints policy_name must reference the name of an entry in endpoint_policies."
+  }
+
+  # The allowed ranges become IPv4 ingress rules; cidrnetmask accepts IPv4 only.
+  validation {
+    condition = alltrue(flatten([
+      for vpc in var.vpcs : [
+        for cidr in vpc.interface_endpoint_allowed_cidrs : can(cidrnetmask(cidr))
+      ]
+    ]))
+    error_message = "Each vpcs interface_endpoint_allowed_cidrs entry must be a valid IPv4 CIDR block (e.g. 192.168.0.0/16)."
+  }
+
+  # The default endpoint security group exists only for a VPC with interface
+  # endpoints; without them the rules would reference a missing group.
+  validation {
+    condition = alltrue([
+      for vpc in var.vpcs :
+      length(vpc.interface_endpoint_allowed_cidrs) == 0 || length(vpc.interface_endpoints) > 0
+    ])
+    error_message = "A vpcs entry with interface_endpoint_allowed_cidrs needs at least one interface_endpoints entry — the ranges are admitted to the default security group of those endpoints."
   }
   # Each NACL rule names its traffic through exactly one source form. Two
   # forms at once would be ambiguous, none at all would send AWS a rule
@@ -1691,6 +1717,12 @@ variable "transit_gateway" {
     security_group_referencing_support = optional(string, null)
     default_route_table_association    = optional(string, "disable")
     default_route_table_propagation    = optional(string, "disable")
+    # Encryption Support of the gateway (VPC Encryption Controls across the
+    # attachments), "enable" or "disable". null, the default, writes nothing
+    # and leaves the gateway as it is. Charged per attached VPC once enabled;
+    # AWS refuses it on a gateway with Connect or peering attachments,
+    # multicast or security group referencing enabled.
+    encryption_support = optional(string, null)
     # IPv4 and IPv6 CIDR blocks assigned to the Transit Gateway (for Connect
     # peers and private VPN outer addresses). Empty writes nothing.
     cidr_blocks = optional(list(string), [])
@@ -1886,9 +1918,10 @@ variable "transit_gateway" {
         var.transit_gateway.security_group_referencing_support,
         var.transit_gateway.default_route_table_association,
         var.transit_gateway.default_route_table_propagation,
+        var.transit_gateway.encryption_support,
       ] : option == null || contains(["enable", "disable"], option)
     ])
-    error_message = "transit_gateway dns_support, vpn_ecmp_support, multicast_support, security_group_referencing_support, default_route_table_association, and default_route_table_propagation must each be null, \"enable\", or \"disable\"."
+    error_message = "transit_gateway dns_support, vpn_ecmp_support, multicast_support, security_group_referencing_support, default_route_table_association, default_route_table_propagation, and encryption_support must each be null, \"enable\", or \"disable\"."
   }
 
   validation {
@@ -1912,6 +1945,28 @@ variable "transit_gateway" {
       ]
     ]))
     error_message = "Each dx_gateways route_table_associations and route_table_propagations entry must name one of transit_gateway.route_tables."
+  }
+
+  # The same for the VPN connections and the Connect attachments: their wiring
+  # names route tables of this gateway.
+  validation {
+    condition = alltrue(flatten([
+      for cgw in var.customer_gateways : [
+        for name in concat(cgw.route_table_associations, cgw.route_table_propagations) :
+        contains(try(var.transit_gateway.route_tables, []), name)
+      ]
+    ]))
+    error_message = "Each customer_gateways route_table_associations and route_table_propagations entry must name one of transit_gateway.route_tables."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for attachment in var.tgw_connect_attachments : [
+        for name in concat(attachment.route_table_associations, attachment.route_table_propagations) :
+        contains(try(var.transit_gateway.route_tables, []), name)
+      ]
+    ]))
+    error_message = "Each tgw_connect_attachments route_table_associations and route_table_propagations entry must name one of transit_gateway.route_tables."
   }
 
   # Four collections reference aws_ec2_transit_gateway.this[0] — Direct
@@ -4220,6 +4275,13 @@ variable "customer_gateways" {
     # attaches to that VPC. Exactly one of the two must be set.
     transit_gateway_name = optional(string, null)
     vpc_name             = optional(string, null)
+    # Named Transit Gateway route tables the connection's attachment is
+    # associated with (at most one) and propagates its BGP routes into. Both
+    # need transit_gateway_name; a connection on a virtual private gateway has
+    # no Transit Gateway attachment. Empty leaves the attachment unwired, as
+    # before.
+    route_table_associations = optional(list(string), [])
+    route_table_propagations = optional(list(string), [])
     # Free-form tags. `tags` reaches the customer gateway, and
     # `vpn_connection_tags` the VPN connection the module creates for it — the
     # two resources are tagged separately.
@@ -4323,6 +4385,26 @@ variable "customer_gateways" {
       cgw.vpc_name == null || contains([for vpc in var.vpcs : vpc.name], cgw.vpc_name)
     ])
     error_message = "Each customer_gateways vpc_name must name an entry of var.vpcs."
+  }
+
+  # The route table wiring addresses the connection's Transit Gateway
+  # attachment; a connection on a virtual private gateway has none.
+  validation {
+    condition = alltrue([
+      for cgw in var.customer_gateways :
+      cgw.vpc_name == null || (length(cgw.route_table_associations) == 0 && length(cgw.route_table_propagations) == 0)
+    ])
+    error_message = "customer_gateways route_table_associations and route_table_propagations require a Transit Gateway connection (vpc_name must not be set)."
+  }
+
+  # A Transit Gateway attachment associates with at most one route table;
+  # AWS rejects the second association only at apply time.
+  validation {
+    condition = alltrue([
+      for cgw in var.customer_gateways :
+      length(cgw.route_table_associations) <= 1
+    ])
+    error_message = "Each customer_gateways entry can carry at most one route_table_associations entry — a Transit Gateway attachment associates with a single route table."
   }
 
   # Three features of var.vpcs lean on the virtual private gateway: routes of
@@ -5014,6 +5096,12 @@ variable "endpoint_policies" {
   }
 }
 
+variable "endpoint_zone_name_map_enabled" {
+  description = "Name the private hosted zone of a central interface endpoint after the service's own private DNS name instead of <service>.<region>.<dns suffix>, and add a *. alias beside the apex for the services whose clients use per-resource host names (ECR, API Gateway, S3, SageMaker notebooks, ...). An explicit hosted_zone_name still wins. false (the default) keeps today's zone names, so no deployed zone is replaced; turning it on replaces the zone of every central endpoint whose name changes."
+  type        = bool
+  default     = false
+}
+
 # --- Standalone Resolver Rules ---
 
 variable "resolver_rules" {
@@ -5298,6 +5386,12 @@ variable "tgw_connect_attachments" {
     transport_attachment_type = optional(string, "vpc")
     protocol                  = optional(string, "gre")
     tags                      = optional(map(string), {})
+    # Named Transit Gateway route tables the Connect attachment is associated
+    # with (at most one) and propagates its BGP routes into. Empty leaves the
+    # attachment unwired, as before; the transport attachment keeps its own
+    # association.
+    route_table_associations = optional(list(string), [])
+    route_table_propagations = optional(list(string), [])
     peers = optional(list(object({
       name                    = string
       peer_address            = string # GRE outer IP of the appliance
@@ -5352,6 +5446,16 @@ variable "tgw_connect_attachments" {
       attachment.transport_attachment_type != "dx-gateway" || contains([for dxg in var.dx_gateways : dxg.name], attachment.transport_attachment)
     ])
     error_message = "Each tgw_connect_attachments entry with transport_attachment_type dx-gateway must name an entry of var.dx_gateways."
+  }
+
+  # A Transit Gateway attachment associates with at most one route table;
+  # AWS rejects the second association only at apply time.
+  validation {
+    condition = alltrue([
+      for attachment in var.tgw_connect_attachments :
+      length(attachment.route_table_associations) <= 1
+    ])
+    error_message = "Each tgw_connect_attachments entry can carry at most one route_table_associations entry — a Transit Gateway attachment associates with a single route table."
   }
 
   # BGP over Connect uses a /29 inside each peering; a wider or narrower prefix

@@ -594,9 +594,36 @@ variable "quarantine_detach_rule_name" {
 # --- Account Move Automation ---
 
 variable "enable_account_move_automation" {
-  description = "Enable an EventBridge rule and a Lambda function that log Organizations CreateAccount and MoveAccount events to the function's log group; the function moves no account. AWS Organizations delivers its CloudTrail events to EventBridge in us-east-1 only (aws partition), so the rule, the function, its log group and the log group's key are created in us-east-1 whatever region the stack runs in."
+  description = "Enable an EventBridge rule and a Lambda function that log Organizations CreateAccount and MoveAccount events to the function's log group; with account_move_action at its default log the function moves no account. AWS Organizations delivers its CloudTrail events to EventBridge in us-east-1 only (aws partition), so the rule, the function, its log group and the log group's key are created in us-east-1 whatever region the stack runs in."
   type        = bool
   default     = false
+}
+
+variable "account_move_action" {
+  description = "What the account move function does with an account created or moved outside this configuration. log (the default): the function writes the CreateAccount and MoveAccount events to its log group and changes nothing; its role keeps the read-only policy. report: the rule also delivers CreateAccountResult, and the function publishes to the SCP change alert topic what enforce would do, moving nothing; requires enable_scp_revert_detection = true for the topic. enforce: an account whose e-mail declared_account_ous does not list gets the quarantine SCP attached and is moved into quarantine_ou_name; an account moved anywhere but its declared OU or the quarantine OU is moved back to its declared OU. An account whose declared OU the function cannot resolve is logged as NOT MOVED. Moves by the roles OrganizationAccountAccessRole, AWSControlTowerExecution, TLZDeploymentRole, by the function's own role and by the principals in scp_revert_exempt_principal_arns are intended and never undone, so list the principal Terraform runs as. report and enforce require enable_account_move_automation = true and quarantine_ou_name; enforce also requires a non-empty declared_account_ous and grants the function's role organizations:MoveAccount and organizations:AttachPolicy."
+  type        = string
+  default     = "log"
+
+  validation {
+    condition     = contains(["log", "report", "enforce"], var.account_move_action)
+    error_message = "account_move_action must be log, report or enforce."
+  }
+
+  validation {
+    condition     = var.account_move_action == "log" || var.enable_account_move_automation
+    error_message = "account_move_action = report or enforce requires enable_account_move_automation = true — without the function nothing is reported or moved."
+  }
+}
+
+variable "declared_account_ous" {
+  description = "The accounts this configuration declares, as a map of account e-mail address to the name of the account's declared organizational unit (the organizational_unit_name of each accounts entry). Read by the account move function with account_move_action report or enforce: an account whose e-mail is not a key is undeclared, an account whose value is not the OU it was moved to is moved back. Each value must be a declared organizational_units entry. Ignored with log."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for email, ou in var.declared_account_ous : contains([for unit in var.organizational_units : unit.name], ou)])
+    error_message = "Each declared_account_ous value must be the name of a declared organizational_units entry."
+  }
 }
 
 variable "account_move_log_retention_days" {
@@ -724,6 +751,22 @@ variable "scp_revert_exempt_principal_arns" {
   validation {
     condition     = alltrue([for arn in var.scp_revert_exempt_principal_arns : can(regex("^arn:[a-z-]+:iam::[0-9]{12}:(role|user)/.+$", arn))])
     error_message = "Each scp_revert_exempt_principal_arns entry must be an IAM role or user ARN (arn:<partition>:iam::<12-digit account>:role/... or :user/...)."
+  }
+}
+
+variable "scp_revert_attach_policy_action" {
+  description = "What the SCP change detection does with an AttachPolicy call made outside this configuration. none (the default): AttachPolicy is not watched, the event pattern stays as it is. report: AttachPolicy joins the event pattern, so the alert topic reports it; the auto-revert function makes no change. detach: as report, and the auto-revert function detaches the policy again when the target is a root, OU or account this module attaches SCPs to and the attachment is not one this module declares; an attachment to any other target is reported only. A call AWS refused (errorCode in the event) attached nothing and is left alone. Callers exempt from the revert are exempt here too. detach requires enable_scp_auto_revert = true and grants the function's role organizations:DetachPolicy; none and report leave that policy as it is."
+  type        = string
+  default     = "none"
+
+  validation {
+    condition     = contains(["none", "report", "detach"], var.scp_revert_attach_policy_action)
+    error_message = "scp_revert_attach_policy_action must be none, report or detach."
+  }
+
+  validation {
+    condition     = var.scp_revert_attach_policy_action != "detach" || var.enable_scp_auto_revert
+    error_message = "scp_revert_attach_policy_action = detach requires enable_scp_auto_revert = true — without the function nothing detaches, and detach would silently behave like report."
   }
 }
 

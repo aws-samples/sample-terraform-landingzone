@@ -34,7 +34,7 @@ resource "aws_organizations_policy_attachment" "quarantine" {
   target_id = lookup(local.target_name_to_id, each.value, each.value)
 
   lifecycle {
-    # Hard quota: at most 5 SCPs directly attached per target (scp-quota.tf).
+    # Hard quota: at most 10 SCPs directly attached per target (scp-quota.tf).
     # The quarantine SCP counts toward the quota of each of its targets.
     precondition {
       condition     = local.scp_attachment_count_by_target[each.value] <= local.scp_attachments_per_target_quota

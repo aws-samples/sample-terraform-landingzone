@@ -201,6 +201,12 @@ inputs = {
   adopted_access_logs_bucket_name   = try(local.common.locals.adopted_access_logs_bucket_name, "")
   adopted_elb_log_bucket_name       = try(local.common.locals.adopted_elb_log_bucket_name, "")
   adopted_vpc_flow_logs_bucket_name = try(local.common.locals.adopted_vpc_flow_logs_bucket_name, "")
+
+  # Control Tower Log Archive roles granted kms:Decrypt on the log bucket key,
+  # set when that key becomes the landing zone's centralized logging key
+  # (centralized_logging_kms_key_arn of the control-tower stack). [] (the
+  # module default) keeps the generated key policy unchanged.
+  control_tower_log_archive_role_arns = try(local.common.locals.control_tower_log_archive_role_arns, [])
 }
 
 # Resource adoption: declarative import blocks rendered from the adoption

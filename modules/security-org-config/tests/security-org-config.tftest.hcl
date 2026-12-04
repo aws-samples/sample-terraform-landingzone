@@ -511,14 +511,15 @@ run "eusc_partition_macie_disabled" {
 }
 
 # -----------------------------------------------------------------------------
-# Scenario 3c: guardduty_deployment_targets triggers the cross-account warning
+# Scenario 3c: guardduty_deployment_targets without the switch is reported
 # -----------------------------------------------------------------------------
 # The same target list is used by the sister scenario
 # regression_guardduty_deployment_targets_are_reported in
 # modules/security/tests/security.tftest.hcl. Both modules take the value from
 # one loader local, so the equal treatment has to be
-# visible in the tests as well: same input, same reported limitation, org-wide
-# configuration untouched.
+# visible in the tests as well: same input, same reported no-op, org-wide
+# configuration untouched. Only selective_coverage_enabled (scenario 6) makes
+# the list effective; a deployment that carries the list today sees no change.
 run "guardduty_deployment_targets_warning" {
   command = plan
 
@@ -538,7 +539,20 @@ run "guardduty_deployment_targets_warning" {
 
   assert {
     condition     = aws_guardduty_organization_configuration.this[0].auto_enable_organization_members == "ALL"
-    error_message = "Selective deployment targets must not silently narrow the org configuration — it stays ALL and the gap is reported by the check."
+    error_message = "Without selective_coverage_enabled the target list must not narrow the org configuration — it stays ALL and the no-op is reported by the check."
+  }
+
+  assert {
+    condition     = length(aws_guardduty_member.this) == 0
+    error_message = "Without selective_coverage_enabled no GuardDuty member may be planned."
+  }
+
+  assert {
+    condition = alltrue([
+      length(data.aws_organizations_account.guardduty_targets) == 0,
+      length(data.aws_organizations_organizational_unit_descendant_accounts.guardduty_targets) == 0,
+    ])
+    error_message = "Without selective_coverage_enabled the targets are not resolved — no Organizations read is planned."
   }
 }
 
@@ -1043,4 +1057,192 @@ run "rules_without_members_are_reported" {
     condition     = length(aws_securityhub_automation_rule.this) == 1
     error_message = "The rule is still planned; the check only reports the missing enrolment."
   }
+}
+
+# -----------------------------------------------------------------------------
+# Scenario 6: selective GuardDuty coverage (selective_coverage_enabled)
+# -----------------------------------------------------------------------------
+# The switch makes guardduty_deployment_targets effective: the organization
+# configuration stops auto-enabling members (NONE) and one aws_guardduty_member
+# per resolved account enables GuardDuty there. Account ids resolve through
+# aws_organizations_account (the e-mail CreateMembers requires), OU and root
+# ids through aws_organizations_organizational_unit_descendant_accounts. The
+# administrator itself is never its own member. Scenario 3c above pins the
+# other half: the list alone, without the switch, changes nothing.
+
+run "selective_coverage_plans_none_and_the_members" {
+  command = plan
+
+  variables {
+    enable_guardduty             = true
+    selective_coverage_enabled   = true
+    guardduty_deployment_targets = ["111111111111", "ou-abc1-11111111"]
+  }
+
+  override_data {
+    target = data.aws_organizations_account.guardduty_targets["111111111111"]
+    values = {
+      email = "workload-a@example.com"
+      state = "ACTIVE"
+    }
+  }
+
+  # Below the OU: one active account, one suspended account and the
+  # administrator (123456789012, the mocked caller identity).
+  override_data {
+    target = data.aws_organizations_organizational_unit_descendant_accounts.guardduty_targets["ou-abc1-11111111"]
+    values = {
+      accounts = [
+        {
+          arn              = "arn:aws:organizations::999999999999:account/o-example/111122223333"
+          email            = "workload-b@example.com"
+          id               = "111122223333"
+          joined_method    = "CREATED"
+          joined_timestamp = "2024-01-01T00:00:00Z"
+          name             = "workload-b"
+          status           = "ACTIVE"
+          state            = "ACTIVE"
+        },
+        {
+          arn              = "arn:aws:organizations::999999999999:account/o-example/444455556666"
+          email            = "suspended@example.com"
+          id               = "444455556666"
+          joined_method    = "CREATED"
+          joined_timestamp = "2024-01-01T00:00:00Z"
+          name             = "suspended"
+          status           = "SUSPENDED"
+          state            = "SUSPENDED"
+        },
+        {
+          arn              = "arn:aws:organizations::999999999999:account/o-example/123456789012"
+          email            = "audit@example.com"
+          id               = "123456789012"
+          joined_method    = "CREATED"
+          joined_timestamp = "2024-01-01T00:00:00Z"
+          name             = "audit"
+          status           = "ACTIVE"
+          state            = "ACTIVE"
+        },
+      ]
+    }
+  }
+
+  assert {
+    condition     = aws_guardduty_organization_configuration.this[0].auto_enable_organization_members == "NONE"
+    error_message = "With the switch on and a non-empty list the organization must stop auto-enabling members (NONE)."
+  }
+
+  assert {
+    condition     = sort(keys(aws_guardduty_member.this)) == tolist(["111111111111", "111122223333"])
+    error_message = "Exactly the listed account and the active accounts below the listed OU become members; the suspended account and the administrator do not. Got: ${join(", ", sort(keys(aws_guardduty_member.this)))}"
+  }
+
+  assert {
+    condition = alltrue([
+      aws_guardduty_member.this["111111111111"].email == "workload-a@example.com",
+      aws_guardduty_member.this["111122223333"].email == "workload-b@example.com",
+      aws_guardduty_member.this["111111111111"].invite == false,
+      aws_guardduty_member.this["111122223333"].invite == false,
+    ])
+    error_message = "Each member carries the account's e-mail from Organizations and is created without an invitation (the organization form)."
+  }
+
+  # The feature toggles keep reaching the members: the per-feature
+  # organization configuration is not narrowed by the switch.
+  assert {
+    condition     = aws_guardduty_organization_configuration_feature.this["S3_DATA_EVENTS"].auto_enable == "ALL"
+    error_message = "The per-feature organization configuration stays ALL — the members created by the switch receive the configured features."
+  }
+}
+
+# A listed account id is filtered by its Organizations state like an account
+# below a listed OU: a suspended or closing account gets no member (CreateMembers
+# refuses it) and joins once it is active again.
+run "selective_coverage_skips_a_listed_account_that_is_not_active" {
+  command = plan
+
+  variables {
+    enable_guardduty             = true
+    selective_coverage_enabled   = true
+    guardduty_deployment_targets = ["111111111111", "444455556666"]
+  }
+
+  override_data {
+    target = data.aws_organizations_account.guardduty_targets["111111111111"]
+    values = {
+      email = "workload-a@example.com"
+      state = "ACTIVE"
+    }
+  }
+
+  override_data {
+    target = data.aws_organizations_account.guardduty_targets["444455556666"]
+    values = {
+      email = "suspended@example.com"
+      state = "SUSPENDED"
+    }
+  }
+
+  assert {
+    condition     = sort(keys(aws_guardduty_member.this)) == tolist(["111111111111"])
+    error_message = "A directly listed account becomes a member only while its Organizations state is ACTIVE; the suspended one gets none. Got: ${join(", ", sort(keys(aws_guardduty_member.this)))}"
+  }
+
+  assert {
+    condition     = aws_guardduty_member.this["111111111111"].email == "workload-a@example.com"
+    error_message = "The active listed account keeps its member with the e-mail from Organizations."
+  }
+}
+
+run "selective_coverage_with_an_empty_list_keeps_all" {
+  command = plan
+
+  variables {
+    enable_guardduty           = true
+    selective_coverage_enabled = true
+  }
+
+  assert {
+    condition     = aws_guardduty_organization_configuration.this[0].auto_enable_organization_members == "ALL"
+    error_message = "The switch alone, with an empty list, keeps the org-wide ALL."
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_guardduty_member.this) == 0,
+      length(data.aws_organizations_account.guardduty_targets) == 0,
+      length(data.aws_organizations_organizational_unit_descendant_accounts.guardduty_targets) == 0,
+    ])
+    error_message = "With an empty list nothing is resolved and no member is planned."
+  }
+}
+
+run "selective_coverage_without_guardduty_plans_nothing" {
+  command = plan
+
+  variables {
+    enable_guardduty             = false
+    selective_coverage_enabled   = true
+    guardduty_deployment_targets = ["111111111111"]
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_guardduty_member.this) == 0,
+      length(data.aws_organizations_account.guardduty_targets) == 0,
+    ])
+    error_message = "Without enable_guardduty the switch creates nothing and resolves nothing."
+  }
+}
+
+run "selective_target_id_malformed_rejected" {
+  command = plan
+
+  variables {
+    enable_guardduty             = true
+    selective_coverage_enabled   = true
+    guardduty_deployment_targets = ["12345"]
+  }
+
+  expect_failures = [var.guardduty_deployment_targets]
 }

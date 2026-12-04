@@ -102,6 +102,15 @@ locals {
   enable_vpc_flow_logs_bucket     = false # Enable dedicated S3 bucket for VPC flow logs
   enable_account_move_automation  = false # Log Organizations CreateAccount and MoveAccount events with a Lambda function; moves no account (created in us-east-1)
   account_move_log_retention_days = 90    # CloudWatch log retention for the account move Lambda
+  # What the account move function does with an account created or moved
+  # outside this configuration: "log" (default) writes the event and changes
+  # nothing; "report" publishes to the SCP change alert topic what enforce would
+  # do; "enforce" quarantines an undeclared account and moves a declared one
+  # back to its OU. report and enforce need enable_account_move_automation and
+  # quarantine_ou_name. The declared accounts are the accounts list below
+  # (e-mail address to organizational_unit_name); the organization stack
+  # derives them, no further key is needed.
+  # account_move_action = "log"
   enable_control_tower_enrollment = false # Enable check block guidance for CT account enrollment
 
   # --- OU Deployment (stacks/management/ou-deployment) ---
@@ -362,6 +371,20 @@ locals {
   ]
 
   close_on_deletion = false
+  # Leave accounts whose state is not ACTIVE out of every downstream stack
+  # (default false: every account stays a deployment target).
+  # filter_by_state = false
+  # Alternate contacts (BILLING, OPERATIONS, SECURITY) and the primary contact
+  # written into every created account. The organization stack adds trusted
+  # access for AWS Account Management while one of the two is set; the
+  # defaults {} and null write no contact.
+  # alternate_contacts = {
+  #   BILLING = { name = "Billing Team", title = "Finance", email_address = "billing@example.com", phone_number = "+49 30 1234567" }
+  # }
+  # primary_contact = {
+  #   full_name = "Cloud Team", phone_number = "+49301234567", address_line_1 = "Example Street 1",
+  #   city = "Berlin", state_or_region = "Berlin", postal_code = "10115", country_code = "DE"
+  # }
 
   # SSO Configuration
   enable_sso_assignment   = false
@@ -374,6 +397,16 @@ locals {
   enabled_regions       = ["eu-central-1"]
   opt_in_regions        = [] # Optional: opt-in regions to enable (e.g., ["af-south-1", "ap-east-1"])
   auto_enroll_ous       = [] # List of OU names to register for CT governance (advisory check block)
+  # Register auto_enroll_ous with the AWSControlTowerBaseline from code
+  # (default false: registration stays a console or CLI step; import an OU
+  # registered by hand first).
+  # register_ous_with_baseline           = false
+  # ou_baseline_version                  = "5.0" # baseline version compatible with control_tower_version
+  # identity_center_enabled_baseline_arn = ""    # IdentityCenterBaseline ARN, required with enable_sso_assignment
+  # KMS key ARN that encrypts the landing zone's centralized logging (default
+  # "": the manifest keeps no kmsKeyArn); its policy must also name the Log
+  # Archive roles of control_tower_log_archive_role_arns below.
+  # centralized_logging_kms_key_arn = ""
 
   control_tower_controls = [
     { control_identifier = "CONFIG.CLOUDTRAIL.DT.5", organizational_units = ["Security", "Infrastructure", "Workloads"] },
@@ -421,6 +454,9 @@ locals {
   # it, change configurations/base/base.tfvars.
   kms_key_administrators = []
   force_destroy          = false
+  # Control Tower Log Archive roles granted kms:Decrypt on the log bucket key,
+  # needed with centralized_logging_kms_key_arn (default []: key policy unchanged).
+  # control_tower_log_archive_role_arns = ["arn:aws:iam::111111111111:role/aws-controltower-ReadOnlyExecutionRole"]
 
   # --- Bucket namespace ---
   # Leading segment (hyphen included) of every bucket name the logging module
@@ -512,6 +548,10 @@ locals {
   # here (exact role ARN, path included). Example for an IAM Identity Center
   # permission set:
   # scp_revert_exempt_principal_arns = ["arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/eu-central-1/AWSReservedSSO_AdministratorAccess_0123456789abcdef"]
+  # AttachPolicy calls made outside this configuration: none (default) is not
+  # watched, report alerts on them, detach also detaches the policy again
+  # (detach needs enable_scp_auto_revert = true).
+  # scp_revert_attach_policy_action = "none"
 
   # --- Central Root Management ---
   enable_central_root_management = true
@@ -631,6 +671,18 @@ locals {
   enable_delete_default_vpc      = false
   enable_delete_default_sg_rules = false
   default_vpc_id                 = ""
+  # Account-level defaults of the security module (modules/security README,
+  # "Account-level defaults"): IMDSv2 as the default for new instances, no new
+  # public AMI sharing, VPC Block Public Access. Each switch is off by default
+  # and creates nothing; the VPC one cuts the internet paths of every VPC of
+  # the region without an exclusion. stacks/management/security and
+  # stacks/audit/security-config pass the key (management and Audit account);
+  # shown here with its defaults.
+  # account_defaults = {
+  #   imdsv2_required         = false
+  #   ami_block_public_access = false
+  #   vpc_block_public_access = { enabled = false, mode = "block-bidirectional" }
+  # }
 
   # --- Monitoring ---
   sns_email_targets  = []
@@ -1025,6 +1077,10 @@ locals {
   manage_config_recorder          = true
   use_config_service_linked_role  = true
   config_recorder_custom_role_arn = ""
+  # Create AWSServiceRoleForConfig in every member account from
+  # stacks/management/member-roles (default false: the getting-started step
+  # creates it; import an existing role before turning this on).
+  # create_config_service_linked_role = false
 
   # --- Monitoring: topics, metric filters, alarms ---
   # Merged by the loader through concatenation, so a framework can add alarms to
@@ -1085,6 +1141,10 @@ locals {
   enable_route53_query_logging      = true
   route53_query_logging_destination = "cloudwatch"
   route53_query_logging_vpc_names   = []
+  # Name the private hosted zone of each central interface endpoint after the
+  # service's own private DNS name (default false: today's zone names stay;
+  # true replaces the zone of every endpoint whose name changes).
+  # endpoint_zone_name_map_enabled = false
 
   # --- Chatbot policies ---
   # Merged by the loader like the five neighbouring policy types.
@@ -1115,6 +1175,11 @@ locals {
   guardduty_s3_protection_excluded_regions = []
   guardduty_export_prefix                  = "guardduty/"
   guardduty_lifecycle_rules                = null
+  # Make guardduty_deployment_targets effective in the Audit account: GuardDuty
+  # then runs only in the listed accounts and in the active accounts below the
+  # listed OUs or roots (default false: org-wide coverage whatever the list
+  # holds; an account outside the list gets no detector).
+  # selective_coverage_enabled = false
 
   # --- Encryption: KMS key ARNs and region exclusions ---
   # The switches themselves are in configurations/base/base.tfvars; the ARNs and
@@ -1197,6 +1262,15 @@ locals {
   root_credentials_management              = true
   s3_public_access_block_excluded_accounts = []
   resource_policy_enforcement_lambda_arn   = ""
+  # Which evaluator backs the resource policy enforcement rules (modules/security
+  # README, "The shipped evaluator"): "external" uses the ARN above and is the
+  # default; "shipped" packages the module's own detection-only function and
+  # needs the ARN empty. stacks/management/security passes the key; shown here
+  # with its default.
+  # resource_policy_enforcement_evaluator = "external"
+  # Retention in days of the shipped evaluator's own log group (default 365,
+  # the floor CKV_AWS_338 asks for; 0 = never expire); matters only with "shipped".
+  # resource_policy_evaluator_log_retention_days = 365
   fms_policies                             = []
 
   # ===========================================================================

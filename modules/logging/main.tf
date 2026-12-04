@@ -221,17 +221,25 @@ locals {
   #   Do NOT fold the two statements together or loosen the encryption-context
   #   condition to make the SNS path pass: the S3 narrowing is real and the
   #   second statement is what the SNS path needs.
+  #
+  #   AllowControlTowerLogArchiveDecrypt is rendered only with a non-empty
+  #   control_tower_log_archive_role_arns: when this key encrypts the
+  #   centralized logging of a Control Tower landing zone, the Audit account
+  #   reads the archived objects through the Log Archive account's
+  #   aws-controltower-ReadOnlyExecutionRole, which needs kms:Decrypt here.
   log_bucket_kms_policy = {
     Version = "2012-10-17"
     Statement = concat(
       jsondecode(templatefile("${path.module}/../../configurations/policies/logging/kms-log-bucket-key-policy.json", {
-        arn_prefix                    = local.arn_prefix
-        account_id                    = local.account_id
-        dns_suffix                    = local.dns_suffix
-        region                        = local.region
-        org_trail_arn                 = local.org_trail_arn
-        export_source_accounts_json   = local.export_source_accounts_json
-        macie_export_source_arns_json = local.macie_export_source_arns_json
+        arn_prefix                               = local.arn_prefix
+        account_id                               = local.account_id
+        dns_suffix                               = local.dns_suffix
+        region                                   = local.region
+        organization_id                          = var.organization_id
+        org_trail_arn                            = local.org_trail_arn
+        export_source_accounts_json              = local.export_source_accounts_json
+        macie_export_source_arns_json            = local.macie_export_source_arns_json
+        control_tower_log_archive_role_arns_json = jsonencode(var.control_tower_log_archive_role_arns)
       })).Statement,
       length(var.kms_key_administrators) > 0 ? [
         jsondecode(templatefile("${path.module}/../../configurations/policies/logging/kms-key-administrators-statement.json", {

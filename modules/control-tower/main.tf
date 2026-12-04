@@ -7,6 +7,7 @@
 
 data "aws_partition" "current" {}
 data "aws_caller_identity" "current" {}
+data "aws_region" "current" {}
 
 locals {
   partition  = data.aws_partition.current.partition
@@ -45,6 +46,16 @@ locals {
     ]
   ])
 
+  # OUs the module registers with Control Tower: every entry of
+  # auto_enroll_ous resolved to its OU ARN, only while
+  # register_ous_with_baseline is on. var.register_ous_with_baseline rejects
+  # an entry ou_name_to_arn does not resolve, so the lookup never misses.
+  ou_baseline_targets = var.register_ous_with_baseline ? { for ou in var.auto_enroll_ous : ou => var.ou_name_to_arn[ou] } : {}
+
+  # Registering an OU enables the AWSControlTowerBaseline on it. The baseline
+  # has one fixed identifier in every partition; its ARN carries the
+  # partition and the home region of the landing zone.
+  ou_baseline_identifier = "${local.arn_prefix}:controltower:${data.aws_region.current.region}::baseline/17BSJV3IGJ2QSGA2"
 }
 
 # --- Control Tower Service Roles ---
@@ -148,14 +159,20 @@ resource "aws_controltower_landing_zone" "this" {
     governedRegions = var.governed_regions
     centralizedLogging = {
       accountId = var.log_archive_account_id
-      configurations = {
-        loggingBucket = {
-          retentionDays = var.logging_retention_days
-        }
-        accessLoggingBucket = {
-          retentionDays = var.access_logging_retention_days
-        }
-      }
+      # kmsKeyArn is the one optional field of this section: a customer-managed
+      # key for the logging buckets. Without the input the section stays the
+      # document the landing zone was created with.
+      configurations = merge(
+        {
+          loggingBucket = {
+            retentionDays = var.logging_retention_days
+          }
+          accessLoggingBucket = {
+            retentionDays = var.access_logging_retention_days
+          }
+        },
+        var.centralized_logging_kms_key_arn != "" ? { kmsKeyArn = var.centralized_logging_kms_key_arn } : {},
+      )
       # The switch of the Control Tower organization trail: disabling it
       # turns off the centralized logging the landing zone manages.
       enabled = var.enable_organization_trail
@@ -217,22 +234,46 @@ resource "aws_controltower_control" "this" {
   depends_on = [aws_controltower_landing_zone.this]
 }
 
+# --- Control Tower OU Registration ---
+# Registering an OU with Control Tower enables the AWSControlTowerBaseline on
+# it (EnableBaseline); the controls of aws_controltower_control apply to an OU
+# only once it is registered. One baseline per entry of auto_enroll_ous while
+# register_ous_with_baseline is on. A landing zone that uses IAM Identity
+# Center takes the ARN of its enabled IdentityCenterBaseline as the one
+# parameter; without Identity Center the baseline takes none.
 
-# --- CT OU Auto-Enrollment Guidance ---
-# The Terraform AWS provider does not support OU registration for CT governance
-# as a native resource. This check block documents the manual workflow when
-# auto_enroll_ous is non-empty.
+resource "aws_controltower_baseline" "ou" {
+  for_each = local.ou_baseline_targets
+
+  baseline_identifier = local.ou_baseline_identifier
+  baseline_version    = var.ou_baseline_version
+  target_identifier   = each.value
+
+  dynamic "parameters" {
+    for_each = var.identity_center_enabled_baseline_arn != "" ? [var.identity_center_enabled_baseline_arn] : []
+    content {
+      key   = "IdentityCenterEnabledBaselineArn"
+      value = parameters.value
+    }
+  }
+
+  depends_on = [aws_controltower_landing_zone.this]
+}
+
+# With register_ous_with_baseline off, the OUs of auto_enroll_ous are not
+# registered by this module; the check names the toggle and the manual way.
+# With the toggle on it is silent.
 
 check "ct_ou_auto_enrollment_guidance" {
   assert {
-    condition = length(var.auto_enroll_ous) == 0
+    condition = var.register_ous_with_baseline || length(var.auto_enroll_ous) == 0
     error_message = join(" ", [
-      "OUs specified for CT auto-enrollment: [${join(", ", var.auto_enroll_ous)}].",
-      "The Terraform AWS provider does not support aws_controltower_organizational_unit_registration as a native resource.",
-      "To register OUs for CT governance:",
-      "(1) AWS Control Tower console → Organization → select OU → Register,",
-      "(2) CLI: 'aws controltower register-organizational-unit --organizational-unit-id <ou-id>',",
-      "(3) Once registered, CT controls configured via aws_controltower_control are applied to the OU.",
+      "OUs listed in auto_enroll_ous are not registered with Control Tower by this module: [${join(", ", var.auto_enroll_ous)}].",
+      "Set register_ous_with_baseline = true to enable the AWSControlTowerBaseline on each of them from here",
+      "(an OU already registered by hand is imported first, see the module README),",
+      "or register them outside Terraform: AWS Control Tower console → Organization → select OU → Register,",
+      "or 'aws controltower enable-baseline' with the AWSControlTowerBaseline and the OU ARN.",
+      "Controls of aws_controltower_control apply to an OU once it is registered.",
     ])
   }
 }

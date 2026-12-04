@@ -1017,6 +1017,58 @@ variable "resource_policy_enforcement_lambda_arn" {
   }
 }
 
+variable "resource_policy_enforcement_evaluator" {
+  description = "Which Lambda evaluator backs the resource policy enforcement Config rules. external (the default): the rules use resource_policy_enforcement_lambda_arn and exist only while it is set. shipped: the module packages its own detection-only evaluator (lambda/resource_policy_evaluator.py) and the rules use it; resource_policy_enforcement_lambda_arn must then be empty, every enabled entry must name a type the shipped evaluator reads from the configuration item (AWS::S3::Bucket, AWS::KMS::Key, AWS::IAM::Role, AWS::ECR::Repository, AWS::SNS::Topic, AWS::SQS::Queue), every statement of its policy_template must carry a Sid, and the organization must be named by an aws:PrincipalOrgID condition in the template or by the input parameter organizationId."
+  type        = string
+  default     = "external"
+
+  validation {
+    condition     = contains(["external", "shipped"], var.resource_policy_enforcement_evaluator)
+    error_message = "resource_policy_enforcement_evaluator must be external or shipped."
+  }
+
+  validation {
+    condition     = var.resource_policy_enforcement_evaluator != "shipped" || var.resource_policy_enforcement_lambda_arn == ""
+    error_message = "resource_policy_enforcement_evaluator = shipped and a resource_policy_enforcement_lambda_arn exclude each other: the shipped evaluator is the module's own function, so leave the ARN empty or keep external."
+  }
+
+  # The shipped function reads the policy from the configuration item, so it
+  # can only judge the types whose item carries one; a rule on any other type
+  # would never report anything but NOT_APPLICABLE.
+  validation {
+    condition = var.resource_policy_enforcement_evaluator != "shipped" || alltrue([
+      for rule in var.resource_policy_enforcement :
+      !rule.enabled || contains(["AWS::S3::Bucket", "AWS::KMS::Key", "AWS::IAM::Role", "AWS::ECR::Repository", "AWS::SNS::Topic", "AWS::SQS::Queue"], rule.resource_type)
+    ])
+    error_message = "With resource_policy_enforcement_evaluator = shipped every enabled resource_policy_enforcement entry must be one of AWS::S3::Bucket, AWS::KMS::Key, AWS::IAM::Role, AWS::ECR::Repository, AWS::SNS::Topic or AWS::SQS::Queue — the types whose configuration item carries the resource policy. Keep external for any other type (a Secrets Manager secret, for one)."
+  }
+
+  # The shipped function matches baseline statements by Sid and judges
+  # appended statements against the organization id; both have to be in the
+  # rule's parameters, or the function fails at evaluation time.
+  validation {
+    condition = var.resource_policy_enforcement_evaluator != "shipped" || alltrue([
+      for rule in var.resource_policy_enforcement :
+      !rule.enabled || (
+        alltrue([for statement in flatten([try(jsondecode(rule.policy_template).Statement, [])]) : try(statement.Sid, "") != ""]) &&
+        (strcontains(lower(rule.policy_template), "aws:principalorgid") || contains(keys(rule.input_parameters), "organizationId"))
+      )
+    ])
+    error_message = "With resource_policy_enforcement_evaluator = shipped every statement of an enabled policy_template must carry a Sid (the evaluator finds the baseline statements by Sid), and the organization must be named — by an aws:PrincipalOrgID condition in the template or by the input parameter organizationId."
+  }
+}
+
+variable "resource_policy_evaluator_log_retention_days" {
+  description = "Retention of the shipped resource-policy evaluator's own execution log group /aws/lambda/tlz-resource-policy-evaluator, which the module declares with resource_policy_enforcement_evaluator = shipped (0 = never expire). The default is one year: CKV_AWS_338 requires at least that, and the group holds only this function's own execution output"
+  type        = number
+  default     = 365
+
+  validation {
+    condition     = contains([0, 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.resource_policy_evaluator_log_retention_days)
+    error_message = "resource_policy_evaluator_log_retention_days must be one of the CloudWatch retention values: 0 (never expire), 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653."
+  }
+}
+
 variable "resource_policy_enforcement_document" {
   description = "YAML content for the resource policy enforcement SSM Automation document. Passed from the loader to avoid file() path issues in Terragrunt cache."
   type        = string
@@ -1827,6 +1879,33 @@ variable "default_vpc_id" {
   validation {
     condition     = var.default_vpc_id == "" || can(regex("^vpc-[0-9a-f]{8,17}$", var.default_vpc_id))
     error_message = "default_vpc_id must be empty (use the default VPC) or a VPC ID (vpc-…)."
+  }
+}
+
+# --- Account-level defaults of the current region ---
+
+variable "account_defaults" {
+  description = "Account-level settings of the current region, one resource per switch, every switch off by default and creating nothing. imdsv2_required sets the instance metadata default http_tokens = required: an instance launched in this region without explicit metadata options gets IMDSv2 only, and an instance that still reads IMDSv1 and is launched outside the launch templates of this repository loses its metadata. ami_block_public_access blocks new public sharing of AMIs in this region (state block-new-sharing); AMIs that are already public stay public, and switching it off again leaves the block in place because AWS keeps the setting when the resource leaves the state. vpc_block_public_access.enabled turns on VPC Block Public Access for every VPC of this region that has no exclusion, in mode block-bidirectional (no traffic through internet gateways and egress-only internet gateways) or block-ingress (no inbound traffic through internet gateways); it interrupts the internet paths of running workloads, and switching it off sets the mode back to off."
+  type = object({
+    imdsv2_required         = optional(bool, false)
+    ami_block_public_access = optional(bool, false)
+    vpc_block_public_access = optional(object({
+      enabled = optional(bool, false)
+      mode    = optional(string, "block-bidirectional")
+    }), {})
+  })
+  default = {
+    imdsv2_required         = false
+    ami_block_public_access = false
+    vpc_block_public_access = {
+      enabled = false
+      mode    = "block-bidirectional"
+    }
+  }
+
+  validation {
+    condition     = contains(["block-bidirectional", "block-ingress"], var.account_defaults.vpc_block_public_access.mode)
+    error_message = "account_defaults.vpc_block_public_access.mode must be block-bidirectional or block-ingress; the block is switched off with enabled = false, not with a mode."
   }
 }
 

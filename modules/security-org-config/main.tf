@@ -104,7 +104,12 @@ resource "aws_guardduty_detector_feature" "lambda_protection" {
 resource "aws_guardduty_organization_configuration" "this" {
   count = var.enable_guardduty ? 1 : 0
 
-  auto_enable_organization_members = "ALL"
+  # ALL: every account of the organization gets GuardDuty. NONE only with
+  # selective coverage (local.guardduty_selective, below): AWS then enables
+  # GuardDuty in no account on its own, and the aws_guardduty_member resources
+  # enable it in the listed ones. Going from ALL to NONE disables nothing in
+  # the accounts that already have it (UpdateOrganizationConfiguration).
+  auto_enable_organization_members = local.guardduty_selective ? "NONE" : "ALL"
   detector_id                      = aws_guardduty_detector.this[0].id
 
   # No datasources block: the detector above is configured through
@@ -128,10 +133,11 @@ resource "aws_guardduty_organization_configuration" "this" {
 }
 
 # --- Org-wide feature auto-enablement, one resource per detector feature ---
-# auto_enable follows auto_enable_organization_members = "ALL" above: a feature
-# the configuration switches on is enabled for every member, a switched-off
-# feature for none. NONE (not a missing resource) so that turning a feature
-# off also reaches the members instead of leaving the last setting in place.
+# auto_enable follows the member auto-enablement above: a feature the
+# configuration switches on is enabled for every member (with selective
+# coverage: for the members created below), a switched-off feature for none.
+# NONE (not a missing resource) so that turning a feature off also reaches the
+# members instead of leaving the last setting in place.
 
 locals {
   guardduty_org_features = {
@@ -165,6 +171,79 @@ resource "aws_guardduty_organization_configuration_feature" "eks_runtime_monitor
   additional_configuration {
     name        = "EKS_ADDON_MANAGEMENT"
     auto_enable = var.guardduty_features.eks_manage_agent ? "ALL" : "NONE"
+  }
+
+  depends_on = [aws_guardduty_organization_configuration.this]
+}
+
+# =============================================================================
+# GuardDuty — selective coverage (selective_coverage_enabled)
+# =============================================================================
+# With the switch on and a non-empty guardduty_deployment_targets, GuardDuty
+# runs only in the listed accounts: the organization configuration above stops
+# auto-enabling members (NONE) and one aws_guardduty_member per resolved
+# account enables GuardDuty there (CreateMembers from the administrator). The
+# targets resolve from this account: as the delegated GuardDuty administrator
+# it holds Organizations' read-only grant (DescribeAccount, ListParents,
+# ListAccountsForParent, ListOrganizationalUnitsForParent), so an account id
+# is read with aws_organizations_account (its e-mail, which CreateMembers
+# requires) and an OU or root id with
+# aws_organizations_organizational_unit_descendant_accounts (every account at
+# or below it). Switch off, or an empty list: no read, no member, ALL above.
+
+locals {
+  guardduty_selective = var.enable_guardduty && var.selective_coverage_enabled && length(var.guardduty_deployment_targets) > 0
+
+  guardduty_target_account_ids = [for t in var.guardduty_deployment_targets : t if can(regex("^[0-9]{12}$", t))]
+  guardduty_target_parent_ids  = [for t in var.guardduty_deployment_targets : t if !can(regex("^[0-9]{12}$", t))]
+}
+
+data "aws_organizations_account" "guardduty_targets" {
+  for_each = local.guardduty_selective ? toset(local.guardduty_target_account_ids) : toset([])
+
+  account_id = each.key
+}
+
+data "aws_organizations_organizational_unit_descendant_accounts" "guardduty_targets" {
+  for_each = local.guardduty_selective ? toset(local.guardduty_target_parent_ids) : toset([])
+
+  parent_id = each.key
+}
+
+locals {
+  # Account id => e-mail. A listed account and the accounts below a listed OU
+  # or root are taken only while their Organizations state is ACTIVE (a
+  # suspended or closing account gets no member, which CreateMembers would
+  # refuse, and joins once it is active again). The grouping form (...)
+  # absorbs an account that lies below two listed OUs. The administrator is
+  # never its own member: its own detector stands above.
+  guardduty_member_emails = {
+    for id, emails in merge(
+      { for id, account in data.aws_organizations_account.guardduty_targets : id => [account.email] if account.state == "ACTIVE" },
+      {
+        for account in flatten([for d in data.aws_organizations_organizational_unit_descendant_accounts.guardduty_targets : d.accounts]) :
+        account.id => account.email... if account.state == "ACTIVE"
+      },
+    ) : id => emails[0] if id != local.account_id
+  }
+}
+
+resource "aws_guardduty_member" "this" {
+  for_each = local.guardduty_member_emails
+
+  account_id  = each.key
+  detector_id = aws_guardduty_detector.this[0].id
+  email       = each.value
+  # The organization form: no invitation, the account is enabled directly.
+  invite = false
+
+  lifecycle {
+    # The provider reads invite back as true whenever the member's relationship
+    # status is Enabled — the status of every organization member once
+    # GuardDuty runs there — and would then call DisassociateMembers on the
+    # next apply to match the false above. The association is managed by
+    # create and destroy only.
+    ignore_changes = [invite]
   }
 
   depends_on = [aws_guardduty_organization_configuration.this]
@@ -326,12 +405,15 @@ check "detective_partition_availability" {
 }
 
 # =============================================================================
-# Cross-account deployment_targets warning
+# guardduty_deployment_targets without selective_coverage_enabled warning
 # =============================================================================
+# A non-empty list without the switch has no effect: GuardDuty stays enabled
+# for every account (ALL). Reported, not failed, so that a deployment which
+# carries the list from before the switch existed keeps planning unchanged.
 
 check "guardduty_deployment_targets_warning" {
   assert {
-    condition     = length(var.guardduty_deployment_targets) == 0
-    error_message = "guardduty_deployment_targets is non-empty [${join(", ", var.guardduty_deployment_targets)}]. deployment_targets is accepted for configuration compatibility, but Terraform cannot dynamically create cross-account providers. Use Terragrunt per-account stacks for cross-account deployment."
+    condition     = var.selective_coverage_enabled || length(var.guardduty_deployment_targets) == 0
+    error_message = "guardduty_deployment_targets is non-empty [${join(", ", var.guardduty_deployment_targets)}] but selective_coverage_enabled is false, so the list has no effect: GuardDuty stays enabled for every account of the organization (ALL). Set selective_coverage_enabled = true to enable GuardDuty only in the listed accounts and in the accounts below the listed OUs and roots, or empty the list."
   }
 }

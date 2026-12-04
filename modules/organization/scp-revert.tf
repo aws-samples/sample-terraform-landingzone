@@ -13,6 +13,14 @@
 # one of them is deployed with detection.
 locals {
   scp_revert_region = local.partition == "aws" ? "us-east-1" : local.region
+
+  # The Organizations calls the rule watches. AttachPolicy joins them only on
+  # request (var.scp_revert_attach_policy_action), so the default keeps the
+  # pattern and the description of the rule as they are.
+  scp_revert_event_names = concat(
+    ["UpdatePolicy", "DeletePolicy", "DetachPolicy"],
+    var.scp_revert_attach_policy_action == "none" ? [] : ["AttachPolicy"],
+  )
 }
 
 resource "aws_sns_topic" "scp_revert" {
@@ -54,14 +62,14 @@ resource "aws_cloudwatch_event_rule" "scp_revert" {
   # Overridable: EventBridge PutRule is an upsert on an existing name — see
   # var.scp_revert_rule_name for why an apply-test must scope this.
   name        = var.scp_revert_rule_name
-  description = "Detects SCP modifications outside Terraform (UpdatePolicy, DeletePolicy, DetachPolicy)"
+  description = "Detects SCP modifications outside Terraform (${join(", ", local.scp_revert_event_names)})"
 
   event_pattern = jsonencode({
     source      = ["aws.organizations"]
     detail-type = ["AWS API Call via CloudTrail"]
     detail = {
       eventSource = ["organizations.${local.dns_suffix}"]
-      eventName   = ["UpdatePolicy", "DeletePolicy", "DetachPolicy"]
+      eventName   = local.scp_revert_event_names
     }
   })
 }
@@ -97,6 +105,29 @@ locals {
     { for p in aws_organizations_policy.pipeline_scp : p.id => p.content },
   )
 
+  # The SCP attachments this module declares, by resolved target ID: the
+  # policy IDs attached to each root, OU or account (the same three sources
+  # as managed_scp_attachment_targets in scp-quota.tf, which counts them by
+  # their declared spelling; the CloudTrail event carries IDs). With
+  # scp_revert_attach_policy_action = "detach" the function detaches an
+  # AttachPolicy on one of these targets unless the pair is declared here.
+  # shortcut: travels in one environment variable, and Lambda caps all of a
+  # function's variables at 4 KB together; package it beside
+  # known_good_policies.json once an organization declares more than about
+  # a hundred SCP attachments.
+  scp_auto_revert_managed_attachments = {
+    for target in distinct([for att in local.scp_auto_revert_attachment_pairs : att.target_id]) :
+    target => sort([for att in local.scp_auto_revert_attachment_pairs : att.policy_id if att.target_id == target])
+  }
+
+  scp_auto_revert_attachment_pairs = [
+    for att in concat(
+      values(aws_organizations_policy_attachment.scp),
+      values(aws_organizations_policy_attachment.quarantine),
+      aws_organizations_policy_attachment.pipeline_scp,
+    ) : { policy_id = att.policy_id, target_id = att.target_id }
+  ]
+
   # tests/test_regression_org_lambda_handlers.py runs this code offline.
   scp_auto_revert_lambda_code = <<-PYTHON
 import json
@@ -109,22 +140,26 @@ import boto3
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-# Role name patterns for Terraform-managed / trusted automation roles.
-# Changes made by these principals are intentional and should NOT be reverted.
-EXCLUSION_PATTERNS = [
-    r".*-Deployment.*",
-    r".*OrganizationAccountAccessRole.*",
-    r".*AWSControlTowerExecution.*",
-    # The landing zone's Terraform role: no hyphen before "Deployment", so
-    # the first pattern does not match it.
-    r":role/(?:.*/)?TLZDeploymentRole$",
-    # This function's own role: its UpdatePolicy and AttachPolicy calls are
-    # CloudTrail events too and must not trigger it again.
-    r":role/(?:.*/)?tlz-scp-auto-revert-lambda$",
+# Role names of Terraform-managed / trusted automation roles. Changes made by
+# these principals are intentional and are NOT reverted. A name is matched
+# exactly, as the role name of a role ARN or of an assumed-role ARN, never as
+# a substring of the caller ARN: a user, a path or a role whose name merely
+# contains one of these is not exempt. A caller with the Organizations write
+# permissions chooses its own name, so a substring match would be a bypass.
+# Other roles the operator trusts go into scp_revert_exempt_principal_arns.
+EXEMPT_ROLE_NAMES = [
+    "OrganizationAccountAccessRole",
+    "AWSControlTowerExecution",
+    # The landing zone's Terraform role.
+    "TLZDeploymentRole",
+    # This function's own role: its UpdatePolicy, AttachPolicy and
+    # DetachPolicy calls are CloudTrail events too and must not trigger it
+    # again.
+    "tlz-scp-auto-revert-lambda",
     # The sibling function of this module that detaches policies on purpose
     # (policy-strategy.tf): re-attaching after it would give an allow-list
     # target FullAWSAccess back.
-    r":role/(?:.*/)?tlz-policy-strategy-detach-lambda$",
+    "tlz-policy-strategy-detach-lambda",
 ]
 
 KNOWN_GOOD_FILE = os.path.join(
@@ -136,6 +171,15 @@ organizations = boto3.client("organizations")
 
 def _env_list(name):
     return json.loads(os.environ.get(name, "[]"))
+
+
+def _role_name(arn):
+    """The role name of a role ARN (after its path) or of an assumed-role ARN;
+    empty for any other principal."""
+    match = re.search(r":role/(?:.*/)?([^/]+)$", arn) or re.search(
+        r":assumed-role/([^/]+)/", arn
+    )
+    return match.group(1) if match else ""
 
 
 def _known_good():
@@ -177,15 +221,14 @@ def lambda_handler(event, context):
         logger.info("Caller %s is an exempt principal — skipping revert.", caller_arn)
         return {"statusCode": 200, "body": "Skipped: exempt principal"}
 
-    # Check if the caller matches any exclusion pattern
-    for pattern in EXCLUSION_PATTERNS:
-        if re.search(pattern, caller_arn):
-            logger.info(
-                "Caller %s matches exclusion pattern %s — skipping revert.",
-                caller_arn,
-                pattern,
-            )
-            return {"statusCode": 200, "body": "Skipped: trusted automation role"}
+    # Check if the caller is a trusted automation role, by its exact role name
+    if _role_name(caller_arn) in EXEMPT_ROLE_NAMES:
+        logger.info(
+            "Caller %s is the trusted automation role %s — skipping revert.",
+            caller_arn,
+            _role_name(caller_arn),
+        )
+        return {"statusCode": 200, "body": "Skipped: trusted automation role"}
 
     # Unauthorized change detected — attempt revert
     request_params = detail.get("requestParameters", {})
@@ -242,9 +285,54 @@ def lambda_handler(event, context):
             logger.info("Re-attached policy %s to %s", policy_id, target_id)
             return {"statusCode": 200, "body": "Revert completed: policy re-attached"}
 
+        # Watched only with scp_revert_attach_policy_action "report" or
+        # "detach" (the rule's event pattern); at "none" the event is not
+        # handled, as before.
+        attach_action = os.environ.get("SCP_REVERT_ATTACH_POLICY_ACTION", "none")
+        if event_name == "AttachPolicy" and attach_action != "none":
+            target_id = request_params.get("targetId", "")
+            if not target_id:
+                return _not_reverted(
+                    "AttachPolicy for %s carries no targetId." % policy_id
+                )
+            # CloudTrail records a refused call too (AccessDenied, a duplicate
+            # attachment, a policy type not enabled), with errorCode. It
+            # attached nothing; a detach would remove an attachment the call
+            # never made.
+            if detail.get("errorCode"):
+                logger.info(
+                    "AttachPolicy of %s to %s failed at AWS (%s); nothing attached.",
+                    policy_id, target_id, detail["errorCode"],
+                )
+                return {"statusCode": 200, "body": "Nothing to revert"}
+            if attach_action != "detach":
+                return _not_reverted(
+                    "policy %s was attached to %s outside Terraform; "
+                    "review the attachment by hand." % (policy_id, target_id)
+                )
+            # Target ID -> policy IDs this module attaches, from the last apply.
+            managed = json.loads(os.environ.get("SCP_REVERT_MANAGED_ATTACHMENTS", "{}"))
+            if target_id not in managed:
+                return _not_reverted(
+                    "policy %s was attached to %s, a target this landing zone "
+                    "does not manage; review the attachment by hand." % (policy_id, target_id)
+                )
+            if policy_id in managed[target_id]:
+                # The pair is declared by this module: what was attached is
+                # what an apply declares, so there is nothing to undo.
+                logger.info("Policy %s on %s is a declared attachment.", policy_id, target_id)
+                return {"statusCode": 200, "body": "Nothing to revert"}
+            logger.info("Detaching policy %s from target %s", policy_id, target_id)
+            organizations.detach_policy(PolicyId=policy_id, TargetId=target_id)
+            logger.info("Detached policy %s from %s", policy_id, target_id)
+            return {"statusCode": 200, "body": "Revert completed: policy detached"}
+
     except Exception:
+        # Raise: the function is invoked asynchronously, so a returned status
+        # counts as success. Only a raised error makes Lambda retry the revert
+        # and, after the retries, deliver the event to the dead-letter queue.
         logger.exception("Error reverting SCP modification for %s", policy_id)
-        return {"statusCode": 500, "body": "Revert failed"}
+        raise
 
     return _not_reverted("event %s is not handled." % event_name)
 PYTHON
@@ -288,6 +376,8 @@ resource "aws_iam_role_policy" "scp_auto_revert_lambda" {
     # The sqs:SendMessage grant must name the queue the Lambda's
     # dead_letter_config points at — Lambda validates that at create.
     dlq_name = var.scp_auto_revert_dlq_name
+    # organizations:DetachPolicy is granted only for the value that calls it.
+    attach_policy_action = var.scp_revert_attach_policy_action
   })))
 }
 
@@ -330,10 +420,18 @@ resource "aws_lambda_function" "scp_auto_revert" {
   }
 
   environment {
-    variables = {
-      SCP_REVERT_EXEMPT_ARNS           = jsonencode(var.scp_revert_exempt_principal_arns)
-      SCP_REVERT_QUARANTINE_POLICY_IDS = jsonencode([for p in aws_organizations_policy.quarantine : p.id])
-    }
+    variables = merge(
+      {
+        SCP_REVERT_EXEMPT_ARNS           = jsonencode(var.scp_revert_exempt_principal_arns)
+        SCP_REVERT_QUARANTINE_POLICY_IDS = jsonencode([for p in aws_organizations_policy.quarantine : p.id])
+        SCP_REVERT_ATTACH_POLICY_ACTION  = var.scp_revert_attach_policy_action
+      },
+      # Only "detach" reads the attachment list; the other values keep the
+      # function's variables small and unchanged by an attachment change.
+      var.scp_revert_attach_policy_action == "detach" ? {
+        SCP_REVERT_MANAGED_ATTACHMENTS = jsonencode(local.scp_auto_revert_managed_attachments)
+      } : {},
+    )
   }
 
   lifecycle {

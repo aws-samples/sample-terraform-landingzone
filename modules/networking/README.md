@@ -6,8 +6,8 @@ Central network management: VPCs, Subnets, NAT Gateways, Transit Gateway, Route 
 
 | Name | Description | Type | Default | Required |
 |------|-------------|------|---------|----------|
-| `vpcs` | VPC definitions with subnets, TGW attachment, flow logs. Every level carries an optional `tags` map; subnets additionally carry `route_table_tags` and `nat_gateway_tags` for the resources derived from them — see [Tagging](#tagging). The `tgw_attachment` block optionally carries `dns_support`, `ipv6_support`, `security_group_referencing_support` and an explicit `subnet_names` choice — see [Transit Gateway attachments](#transit-gateway-attachments). Subnets optionally carry placement and addressing switches (`local_zone`, `map_public_ip_on_launch`, `assign_ipv6_on_creation`, `enable_dns64`, `private_dns_options`, `outpost_name` against the VPC's `outposts` list) — see [Subnet options and Outposts](#subnet-options-and-outposts). Routes take an IPv4 CIDR, an IPv6 CIDR or a named prefix list as destination and the next-hop types `igw`, `eigw`, `vgw` and `local_gateway`; `gateway_route_tables` and `enable_route_propagation` cover edge routing and VGW route propagation — see [Route destinations and gateway route tables](#route-destinations-and-gateway-route-tables). Gateway endpoints optionally take per-service options (`gateway_endpoint_options`: policy, full service name); interface endpoints optionally take `service_name`, `security_group`, `central` and `hosted_zone_name` — see [VPC endpoint options](#vpc-endpoint-options). NACL rules name their traffic through an IPv4 CIDR, an IPv6 CIDR or a subnet selector resolved at plan time, and take ICMP type/code pairs — see [Network ACL rule sources](#network-acl-rule-sources). Security group rules combine IPv4/IPv6 CIDRs, subnet selectors, group references (ingress and egress) and prefix lists, and take named port types (`types`); groups take a `description` — see [Security group rule sources and types](#security-group-rule-sources-and-types). Subnet `share_targets` take account names, account IDs, OU or organization ARNs — see [Resource sharing](#resource-sharing). Each entry optionally carries `instance_tenancy`, the explicit `egress_only_igw` switch, further IPv6 ranges (`ipv6_cidrs`) and a `virtual_private_gateway` block with its ASN; subnets carry the NAT gateway details `nat_gateway_name`, `nat_gateway_private`, `nat_gateway_allocation_id` and `nat_gateway_eip_name` — see [VPC base options](#vpc-base-options). The `flow_logs` block additionally takes `destination = "both"`, `cloudwatch_retention_days` and `s3_log_path` — see [Flow log destinations](#flow-log-destinations). Each entry optionally carries `enable_dns_support`, `enable_dns_hostnames` and `use_central_endpoints` — see [VPC DNS and central endpoints](#vpc-dns-and-central-endpoints) | `list(object)` | `[]` | no |
-| `transit_gateway` | TGW configuration (ASN, route tables, peering). `auto_accept_shared_attachments` (default `"enable"`) controls whether attachments from RAM-shared accounts connect without a manual acceptance step — `"disable"` adds that control step but automated spoke onboarding then waits in pendingAcceptance. Optional gateway options (`dns_support`, `vpn_ecmp_support`, `multicast_support`, `security_group_referencing_support`, the default route table switches) and `cidr_blocks`; static routes take a CIDR block or a named prefix list as destination and a VPC, VPN, DX gateway or peering attachment as next hop — see [Transit Gateway options and static routes](#transit-gateway-options-and-static-routes). `tags` applies to the gateway, `route_table_tags` per route table name, `peering[].tags` per peering attachment. `share_targets` take account names, account IDs, OU or organization ARNs — see [Resource sharing](#resource-sharing). A peering entry additionally carries an `accepter` block (`account`, `apply_tags_from_requester`, `tags`), and `peering_accepters` accepts a peering another account or region requested — see [Transit Gateway peering](#transit-gateway-peering) | `object` | `{}` | no |
+| `vpcs` | VPC definitions with subnets, TGW attachment, flow logs. Every level carries an optional `tags` map; subnets additionally carry `route_table_tags` and `nat_gateway_tags` for the resources derived from them — see [Tagging](#tagging). The `tgw_attachment` block optionally carries `dns_support`, `ipv6_support`, `security_group_referencing_support` and an explicit `subnet_names` choice — see [Transit Gateway attachments](#transit-gateway-attachments). Subnets optionally carry placement and addressing switches (`local_zone`, `map_public_ip_on_launch`, `assign_ipv6_on_creation`, `enable_dns64`, `private_dns_options`, `outpost_name` against the VPC's `outposts` list) — see [Subnet options and Outposts](#subnet-options-and-outposts). Routes take an IPv4 CIDR, an IPv6 CIDR or a named prefix list as destination and the next-hop types `igw`, `eigw`, `vgw` and `local_gateway`; `gateway_route_tables` and `enable_route_propagation` cover edge routing and VGW route propagation — see [Route destinations and gateway route tables](#route-destinations-and-gateway-route-tables). Gateway endpoints optionally take per-service options (`gateway_endpoint_options`: policy, full service name); interface endpoints optionally take `service_name`, `security_group`, `central` and `hosted_zone_name` — see [VPC endpoint options](#vpc-endpoint-options). `interface_endpoint_allowed_cidrs` admits ranges outside the module to the default endpoint security group (same section). NACL rules name their traffic through an IPv4 CIDR, an IPv6 CIDR or a subnet selector resolved at plan time, and take ICMP type/code pairs — see [Network ACL rule sources](#network-acl-rule-sources). Security group rules combine IPv4/IPv6 CIDRs, subnet selectors, group references (ingress and egress) and prefix lists, and take named port types (`types`); groups take a `description` — see [Security group rule sources and types](#security-group-rule-sources-and-types). Subnet `share_targets` take account names, account IDs, OU or organization ARNs — see [Resource sharing](#resource-sharing). Each entry optionally carries `instance_tenancy`, the explicit `egress_only_igw` switch, further IPv6 ranges (`ipv6_cidrs`) and a `virtual_private_gateway` block with its ASN; subnets carry the NAT gateway details `nat_gateway_name`, `nat_gateway_private`, `nat_gateway_allocation_id` and `nat_gateway_eip_name` — see [VPC base options](#vpc-base-options). The `flow_logs` block additionally takes `destination = "both"`, `cloudwatch_retention_days` and `s3_log_path` — see [Flow log destinations](#flow-log-destinations). Each entry optionally carries `enable_dns_support`, `enable_dns_hostnames` and `use_central_endpoints` — see [VPC DNS and central endpoints](#vpc-dns-and-central-endpoints) | `list(object)` | `[]` | no |
+| `transit_gateway` | TGW configuration (ASN, route tables, peering). `auto_accept_shared_attachments` (default `"enable"`) controls whether attachments from RAM-shared accounts connect without a manual acceptance step — `"disable"` adds that control step but automated spoke onboarding then waits in pendingAcceptance. Optional gateway options (`dns_support`, `vpn_ecmp_support`, `multicast_support`, `security_group_referencing_support`, `encryption_support`, the default route table switches) and `cidr_blocks`; static routes take a CIDR block or a named prefix list as destination and a VPC, VPN, DX gateway or peering attachment as next hop — see [Transit Gateway options and static routes](#transit-gateway-options-and-static-routes). `tags` applies to the gateway, `route_table_tags` per route table name, `peering[].tags` per peering attachment. `share_targets` take account names, account IDs, OU or organization ARNs — see [Resource sharing](#resource-sharing). A peering entry additionally carries an `accepter` block (`account`, `apply_tags_from_requester`, `tags`), and `peering_accepters` accepts a peering another account or region requested — see [Transit Gateway peering](#transit-gateway-peering) | `object` | `{}` | no |
 | `route53_zones` | Private hosted zones and resolver rules. Each zone-scoped rule is associated with the VPCs the zone is attached to: the zone's `vpc_ids` (VPCs of the account the stack runs in) or, with `vpc_ids` empty, every VPC of the module; a check warns when another rule of the module already forwards the same domain in one of those VPCs. `cross_account_associations` creates the association authorization and the association with the module's one provider, in the zone owner's account; Route 53 takes the association of another account's VPC only from that account, so an entry whose `account_id` is not the stack's own account is refused at plan | `list(object)` | `[]` | no |
 | `network_firewall` | Network Firewall configuration. `tags` applies to the firewall, `firewall_policy.tags` to the policy and `rule_groups[].tags` per rule group. Rule groups and the policy optionally carry `share_targets` — see [Resource sharing](#resource-sharing). Further firewalls and policies stand in `firewalls` and `policies`, the policy takes stateful default actions, engine options, rule group references with priorities and custom actions, and a rule group takes a structured `rule_group` instead of the `rules` string — see [Network Firewall policies, firewalls and rule sources](#network-firewall-policies-firewalls-and-rule-sources) | `object` | `{}` | no |
 | `ipam` | IPAM configuration. `tags` applies to the IPAM, `pools[].tags` per pool. Pools optionally carry `share_targets` — see [Resource sharing](#resource-sharing). Pools optionally carry `description`, `address_family`, `additional_cidrs`, `auto_import`, the three allocation netmask lengths, `allocation_resource_tags`, `publicly_advertisable`/`public_ip_source` and a `scope`; `scopes` declares scopes beyond the two the IPAM brings itself — see [IPAM pools and scopes](#ipam-pools-and-scopes) | `object` | `{}` | no |
@@ -20,7 +20,7 @@ Central network management: VPCs, Subnets, NAT Gateways, Transit Gateway, Route 
 | `delete_default_vpc` | Take the default VPC of the current account and region into Terraform state together with the listed default subnets and the default security group, and remove every rule of that security group. Disabling the toggle again deletes the listed default subnets but not the default VPC; a `check` block says so — see [Default VPC removal](#default-vpc-removal) | `bool` | `false` | no |
 | `default_vpc_availability_zones` | Availability zones whose default subnets are removed. Required when `delete_default_vpc` is set | `list(string)` | `[]` | no |
 | `dx_gateways` | Direct Connect gateways with their Transit Gateway association, virtual interfaces and cross-account association proposals. Optional per entry: `allowed_prefixes` on the association and the route table wiring `route_table_associations`/`route_table_propagations`; optional per virtual interface: `amazon_address`, `customer_address`, `auth_key`, `mtu` and `sitelink_enabled` — see [Direct Connect details](#direct-connect-details). `virtual_interfaces[].tags` tags a virtual interface. See [Direct Connect Association Proposals](#direct-connect-association-proposals) | `list(object)` | `[]` | no |
-| `customer_gateways` | Customer gateways with the VPN connection to the Transit Gateway, or — with `vpc_name` — to a virtual private gateway the module attaches to that VPC. Optional per entry: traffic filters (`amazon_*`/`customer_*_network_cidr`), `enable_acceleration`, `static_routes_only`, `outside_ip_address_type`, `tunnel_inside_ip_version`; optional per tunnel: IKE lifetimes, `tunnel_inside_ipv6_cidr`, `enable_tunnel_lifecycle_control` and a `logging` block — see [Site-to-Site VPN](#site-to-site-vpn). `tags` applies to the gateway, `vpn_connection_tags` to the VPN connection created for it | `list(object)` | `[]` | no |
+| `customer_gateways` | Customer gateways with the VPN connection to the Transit Gateway, or — with `vpc_name` — to a virtual private gateway the module attaches to that VPC. Optional per entry: traffic filters (`amazon_*`/`customer_*_network_cidr`), `enable_acceleration`, `static_routes_only`, `outside_ip_address_type`, `tunnel_inside_ip_version`; optional per tunnel: IKE lifetimes, `tunnel_inside_ipv6_cidr`, `enable_tunnel_lifecycle_control` and a `logging` block; `route_table_associations`/`route_table_propagations` wire a Transit Gateway connection into named route tables — see [Site-to-Site VPN](#site-to-site-vpn). `tags` applies to the gateway, `vpn_connection_tags` to the VPN connection created for it | `list(object)` | `[]` | no |
 | `dns_firewall_rule_groups` | DNS firewall rule groups with their domain lists, VPC associations and optional sharing (`share_targets` — see [Resource sharing](#resource-sharing)). Each entry carries an optional `tags` map and an optional `mutation_protection` map locking single associations — see [DNS firewall associations](#dns-firewall-associations) | `list(object)` | `[]` | no |
 | `enable_route53_query_logging` | Log the resolver's DNS queries. The single toggle of the feature | `bool` | `false` | no |
 | `route53_query_logging_destination` | Where the query log is written: `cloudwatch` or `s3`. With `s3` the target is `central_log_bucket_name` | `string` | `"cloudwatch"` | no |
@@ -30,6 +30,7 @@ Central network management: VPCs, Subnets, NAT Gateways, Transit Gateway, Route 
 | `vpc_templates` | VPC layout that identical workload accounts are to receive. Intent only, see [VPC Templates](#vpc-templates) | `list(object)` | `[]` | no |
 | `elastic_ips` | Elastic IP addresses to allocate in the current region, each with an optional `tags` map | `list(object)` | `[]` | no |
 | `endpoint_policies` | Named endpoint policies that `interface_endpoints` entries reference through `policy_name` | `list(object)` | `[]` | no |
+| `endpoint_zone_name_map_enabled` | Names the zone of a central interface endpoint after the service's own private DNS name and adds a `*.` alias where the service needs one. Off, the zone keeps `<service>.<region>.<dns suffix>`; on, the zone of every service whose name differs is replaced — see [Central endpoint zone names](#central-endpoint-zone-names) | `bool` | `false` | no |
 | `resolver_rules` | Resolver rules that stand on their own, independent of `route53_zones`, with their VPC associations and optional `share_targets` — see [Resource sharing](#resource-sharing) | `list(object)` | `[]` | no |
 | `central_log_bucket_name` | S3 bucket for VPC Flow Logs | `string` | `""` | no |
 | `cloudwatch_logs_kms_key_arn` | Optional KMS key ARN for the module's CloudWatch log groups (flow logs, TGW flow logs, Route 53 query logs). Empty keeps the CloudWatch service default encryption; the module creates no key | `string` | `""` | no |
@@ -37,7 +38,7 @@ Central network management: VPCs, Subnets, NAT Gateways, Transit Gateway, Route 
 | `private_subnet_only` | Advisory intent flag from the compliance layer (`networking_defaults.private_subnet_only`): when `true`, a `check` warns about every VPC that declares public subnets. The warning does not block the plan | `bool` | `false` | no |
 | `resolver_endpoints` | Resolver endpoints with their security group and one address per subnet. `tags` applies to the endpoint, `resolver_rules[].tags` per forwarding rule; rules optionally carry `share_targets` — see [Resource sharing](#resource-sharing) | `list(object)` | `[]` | no |
 | `dhcp_options_sets` | DHCP options sets and the VPCs they are associated with, each with an optional `tags` map | `list(object)` | `[]` | no |
-| `tgw_connect_attachments` | Transit Gateway Connect attachments over a VPC or Direct Connect transport attachment (`transport_attachment_type`), with the BGP peers for GRE-based appliances. Each entry carries an optional `tags` map — see [VPC DNS and central endpoints](#vpc-dns-and-central-endpoints) | `list(object)` | `[]` | no |
+| `tgw_connect_attachments` | Transit Gateway Connect attachments over a VPC or Direct Connect transport attachment (`transport_attachment_type`), with the BGP peers for GRE-based appliances. Each entry carries an optional `tags` map and the route table wiring `route_table_associations`/`route_table_propagations` — see [Connect over a Direct Connect transport](#connect-over-a-direct-connect-transport) | `list(object)` | `[]` | no |
 | `enable_tgw_flow_logs` | Log the traffic of the Transit Gateway | `bool` | `false` | no |
 | `tgw_flow_logs_destination` | Where the Transit Gateway flow log is written: `s3`, `cloudwatch`, or `both` for simultaneous delivery to both destinations | `string` | `"s3"` | no |
 | `tgw_flow_logs_retention_days` | Retention in days for the CloudWatch log group of the TGW flow logs. Only the values CloudWatch Logs accepts are valid | `number` | `365` | no |
@@ -637,6 +638,14 @@ Connection-level options (all optional, `null` keeps the AWS default):
 | `tunnel_inside_ip_version` | `"ipv4"` or `"ipv6"` for the addresses inside the tunnel |
 | `amazon_ipv4_network_cidr`, `customer_ipv4_network_cidr` | Which IPv4 ranges may talk over the connection, per side |
 | `amazon_ipv6_network_cidr`, `customer_ipv6_network_cidr` | The same per IPv6; requires `tunnel_inside_ip_version = "ipv6"` |
+| `route_table_associations` | The Transit Gateway route table the connection's attachment is associated with — at most one, enforced at plan time. Transit Gateway connections only |
+| `route_table_propagations` | Transit Gateway route tables the connection propagates its BGP routes into. Transit Gateway connections only |
+
+Both default route table switches of the Transit Gateway are off in this
+module. A connection without the two lists therefore carries no traffic until
+it is associated with a route table; name the table here, as for a Direct
+Connect gateway. Static routes towards the connection (`static_routes` with
+`attachment_type = "vpn"`) are a separate concern and stay as they are.
 
 Per tunnel (`tunnel_options`, at most two entries):
 
@@ -654,10 +663,12 @@ and passes its ARN to the connection.
 
 ```hcl
 customer_gateways = [{
-  name                 = "onprem-main"
-  bgp_asn              = 65010
-  ip_address           = "198.51.100.10"
-  transit_gateway_name = "tlz-transit-gateway"
+  name                     = "onprem-main"
+  bgp_asn                  = 65010
+  ip_address               = "198.51.100.10"
+  transit_gateway_name     = "tlz-transit-gateway"
+  route_table_associations = ["hub"]
+  route_table_propagations = ["hub"]
   tunnel_options = [{
     phase1_lifetime_seconds = 14400
     logging                 = { enable = true }
@@ -702,6 +713,7 @@ lookup.
 | `vpn_ecmp_support` | `"enable"`, `"disable"`, `null` | Equal-cost multipath routing across VPN tunnels |
 | `multicast_support` | `"enable"`, `"disable"`, `null` | Multicast on the gateway; the domains stay a separate concern |
 | `security_group_referencing_support` | `"enable"`, `"disable"`, `null` | Security group references across the gateway |
+| `encryption_support` | `"enable"`, `"disable"`, `null` | Encryption Support of the gateway: traffic between attached VPCs in VPC Encryption Controls enforce mode crosses the gateway encrypted. `null` writes nothing and leaves a deployed gateway as it is. Enabling is charged per attached VPC, takes effect without downtime but can take days, and is refused by AWS on a gateway with Connect or peering attachments, multicast or security group referencing enabled |
 | `default_route_table_association` / `default_route_table_propagation` | `"enable"`, `"disable"` (default) | Whether new attachments automatically associate with / propagate into the default route table. The module manages explicit associations, so the default stays off |
 | `cidr_blocks` | list of IPv4/IPv6 CIDR blocks | Address blocks assigned to the gateway, e.g. for Connect peers |
 
@@ -862,14 +874,34 @@ Interface endpoints take the same `service_name` override per entry, plus:
 
 | Attribute | Purpose |
 |---|---|
-| `security_group` | The name of a `security_groups` entry of the same VPC that replaces the module's default endpoint security group (HTTPS from the VPC CIDR) for this endpoint |
+| `security_group` | The name of a `security_groups` entry of the same VPC that replaces the module's default endpoint security group for this endpoint. The default group admits HTTPS from the VPC CIDR, from every VPC with `use_central_endpoints` and from `interface_endpoint_allowed_cidrs` (below); a replacement group is opened by its own rules alone |
 | `central` | Declares a centralized endpoint: the endpoint stops claiming the service's private DNS name, and the module creates a private hosted zone with an apex alias record pointing at the endpoint instead |
-| `hosted_zone_name` | Overrides the zone name of a central endpoint; without it the zone derives `<service>.<region>.<dns suffix>`. Needs `central = true` |
+| `hosted_zone_name` | Overrides the zone name of a central endpoint; without it the zone derives `<service>.<region>.<dns suffix>`, or the service's own name with `endpoint_zone_name_map_enabled` (see [Central endpoint zone names](#central-endpoint-zone-names)). Needs `central = true` |
 
 Consumer VPCs resolve the service to a central endpoint once they are
 associated with its zone — in the same account through additional zone
 associations, across accounts through the association authorization pattern
-of `route53_zones`:
+of `route53_zones`. Resolving is not reaching: the traffic still has to pass
+the endpoint's security group. For a central endpoint on the module's default
+endpoint security group the module adds one HTTPS rule per VPC entry with
+`use_central_endpoints` (the consumer's primary CIDR). Ranges the module does
+not know go into `interface_endpoint_allowed_cidrs` on the VPC entry that
+hosts the endpoints, one IPv4 CIDR per rule. That covers a consumer in another
+account, a secondary CIDR and an on-premises network. A central endpoint with
+its own `security_group` gets neither: that group carries the operator's rules.
+
+The two lists may name the same range once: a security group holds one rule
+per range, port and protocol, and a second identical rule fails to apply with
+`InvalidPermission.Duplicate`. The configured `cidr` of a VPC entry with
+`use_central_endpoints` is therefore skipped in `interface_endpoint_allowed_cidrs`
+of the hosting VPC at plan time, and the consumer rule stays; the hosting
+VPC's own configured `cidr` is skipped in the same way, as the rule for the
+VPC CIDR already admits it. A consumer VPC
+fed by an IPAM pool (`ipam_pool_name`, no `cidr`) receives its range at apply,
+so the module cannot recognize that range in the list: do not list it; the
+consumer rule admits it once it is allocated. The same holds for the range an
+IPAM pool allocates to the hosting VPC itself: the rule for the VPC CIDR
+admits it, and listing it fails the apply.
 
 ```hcl
 vpcs = [{
@@ -888,6 +920,30 @@ vpcs = [{
   }]
 }]
 ```
+
+### Central endpoint zone names
+
+The derived zone name `<service>.<region>.<dns suffix>` is the private DNS name
+of most services, but not of all: ECR's registry endpoint answers to
+`*.dkr.ecr.<region>.<dns suffix>`, API Gateway to `*.execute-api...`, S3 to
+`*.s3...`. A central endpoint for such a service with the derived name and the
+apex alias alone resolves nothing a client asks for. `endpoint_zone_name_map_enabled = true`
+names the zone after the service and adds a `*.` alias beside the apex where
+the clients use a host under the service name:
+
+| Rule | Example |
+|---|---|
+| A dotted service label is reversed | `ecr.dkr` → `dkr.ecr.<region>.<dns suffix>`, `ecr.api` → `api.ecr...`, `sagemaker.runtime` → `runtime.sagemaker...`, `transfer.server` → `server.transfer...` |
+| Names that follow no rule come from a table | `appstream.api` → `appstream2...`, `codeartifact.api` → `codeartifact...`, `codeartifact.repositories` → `d.codeartifact...`, `deviceadvisor.iot` (not reversed), `ecs-agent` → `ecs-a...`, `ecs-telemetry` → `ecs-t...`, `eks-auth` → `eks-auth.<region>.api.aws`, `notebook` and `studio` → `<service>.<region>.sagemaker.aws`, `pinpoint-sms-voice-v2` → `sms-voice...`, `rum-dataplane` → `dataplane.rum...`, `s3-global.accesspoint` → `accesspoint.s3-global.<dns suffix>` |
+| `*.` alias beside the apex | `appsync-api`, `bedrock-agentcore.gateway`, `codeartifact.repositories`, `deviceadvisor.iot`, `ecr.dkr`, `ecr-fips.dkr`, `execute-api`, `grafana-workspace`, `lorawan.cups`, `lorawan.lns`, `notebook`, `s3`, `s3-global.accesspoint`, `studio`, `transfer.server` |
+
+An explicit `hosted_zone_name` wins over the map; the `*.` alias follows the
+service either way. The switch is off by default because a zone whose name
+changes is replaced, and with it its records and associations. A deployment
+that already fixed a name by hand with `hosted_zone_name` keeps its zone. One
+that relies on the derived name for a service of the first two rows sees that
+zone replaced on the first apply with the switch on. The names of the table
+are those of the standard partition.
 
 ## DNS firewall associations
 
@@ -1553,14 +1609,16 @@ unset, each adds nothing to the plan.
 |---|---|---|
 | `enable_dns_support` | `true` | The Amazon resolver at the VPC's second address. `false` also switches off private hosted zones, interface endpoint private DNS and the resolver endpoints of this module, so it belongs to isolated networks that carry their own resolver |
 | `enable_dns_hostnames` | `true` | Whether instances receive a public DNS name. Needs `enable_dns_support` — AWS rejects the other combination |
-| `use_central_endpoints` | `false` | Associates the VPC with the private hosted zone of every interface endpoint declared `central = true`, so the service resolves to that endpoint here as well |
+| `use_central_endpoints` | `false` | Associates the VPC with the private hosted zone of every interface endpoint declared `central = true`, so the service resolves to that endpoint here as well. Also admits this VPC's CIDR on the default endpoint security group of the VPC that hosts them |
 
 `use_central_endpoints` is the consumer side of the central endpoint pattern
 described under [VPC endpoint options](#vpc-endpoint-options): the endpoint's
 own VPC already carries the zone and is skipped. A consumer in another
 account needs the association made from that account; this module cannot
 make it (its `route53_zones` `cross_account_associations` refuse another
-account at plan, see the inputs table). The switch is refused without DNS support, without any central
+account at plan, see the inputs table). Such a consumer's CIDR is admitted on
+the endpoint security group through `interface_endpoint_allowed_cidrs` of the
+hosting VPC entry. The switch is refused without DNS support, without any central
 endpoint, and when the only central endpoint is in the VPC itself — in each of
 those cases it would be set and change nothing.
 
@@ -1573,6 +1631,12 @@ A Transit Gateway Connect attachment runs over a transport attachment.
 |---|---|---|
 | `"vpc"` (default) | a `vpcs` entry with a `tgw_attachment` | That VPC attachment |
 | `"dx-gateway"` | an entry of `dx_gateways` | The Transit Gateway attachment of that Direct Connect gateway, looked up because no resource exports it |
+
+The Connect attachment is its own Transit Gateway attachment and carries no
+traffic until it is associated with a route table. `route_table_associations`
+(at most one) and `route_table_propagations` on the entry wire it, as for a
+Direct Connect gateway. The transport attachment keeps its own association.
+Without the two lists the plan is as before.
 
 ### Default VPC removal
 

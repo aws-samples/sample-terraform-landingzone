@@ -7,7 +7,8 @@
       "Action": [
         "organizations:UpdatePolicy",
         "organizations:DescribePolicy",
-        "organizations:AttachPolicy"
+        "organizations:AttachPolicy"%{ if attach_policy_action == "detach" },
+        "organizations:DetachPolicy"%{ endif }
       ],
       "Resource": "*"
     },

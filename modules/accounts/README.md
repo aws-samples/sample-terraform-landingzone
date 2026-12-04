@@ -10,6 +10,7 @@ Creates AWS Organizations member accounts with optional IAM Identity Center (SSO
 | `enable_control_tower_enrollment` | Report the enrollment steps for newly created accounts through a `check` block | `bool` | `false` | no |
 | `ou_name_to_id` | OU name → OU ID, supplied by the organization module. Falls back to the organization data source when empty | `map(string)` | `{}` | no |
 | `ignored_ou_ids` | IDs of the OUs the organization module reports as ignored (`ignore = true`, or below such an OU). An account declared there is suspended: created and listed by `account_ids`, but left out of `active_account_ids` and `active_account_ou_ids`, so no downstream stack configures it | `list(string)` | `[]` | no |
+| `filter_by_state` | Leave accounts whose state is not `ACTIVE` out of `active_account_ids` and `active_account_ou_ids`; `account_ids` keeps them. Off, every account stays a deployment target whatever its state; the check `inactive_accounts_named` names non-`ACTIVE` accounts either way. See [Account state](#account-state) | `bool` | `false` | no |
 | `organization_root_id` | Organization root ID for OU name resolution. Empty resolves the root from the organization data source | `string` | `""` | no |
 | `account_access_role_name` | Role the deployment-account provider assumes to reach existing accounts; also the CreateAccount role while `created_account_role_name` is null | `string` | `"AWSControlTowerExecution"` | no |
 | `created_account_role_name` | Role CreateAccount makes inside each new member account; `null` = same as `account_access_role_name` | `string` | `null` | no |
@@ -29,6 +30,8 @@ Creates AWS Organizations member accounts with optional IAM Identity Center (SSO
 | `identity_center_assignments` | IAM Identity Center account assignments to create | `list(object)` | `[]` | no |
 | `account_ids` | Account name → account ID, used to resolve assignment targets by name | `map(string)` | `{}` | no |
 | `quarantine_ou_id` | ID of the quarantine OU (output `quarantine_ou_id` of the organization module). An account with `quarantined = true` is created inside it instead of its declared OU; empty refuses any quarantined account at plan time. See [Quarantine](#quarantine) | `string` | `""` | no |
+| `alternate_contacts` | Alternate contacts written into every account this module creates, keyed by type `BILLING`, `OPERATIONS` or `SECURITY` (`name`, `title`, `email_address`, `phone_number`). Needs trusted access for AWS Account Management; see [Account contacts](#account-contacts) | `map(object)` | `{}` | no |
+| `primary_contact` | Primary contact (billing address) written into every account this module creates: `full_name`, `phone_number` (with leading `+`), `address_line_1`, `city`, `postal_code`, `country_code`, `state_or_region` where the country requires it, and optional address fields. Needs trusted access for AWS Account Management; see [Account contacts](#account-contacts) | `object` | `null` | no |
 
 ## Outputs
 
@@ -42,8 +45,8 @@ Creates AWS Organizations member accounts with optional IAM Identity Center (SSO
 | `warm_account_ids` | IDs of accounts marked warm/standby — these skip security and networking configuration |
 | `warm_account_names` | Names of accounts marked warm/standby — these skip security and networking configuration |
 | `suspended_account_names` | Names of accounts declared in an ignored OU — these are no deployment targets and skip every downstream configuration |
-| `active_account_ids` | Map of account name → account ID excluding warm and suspended accounts — the deployment targets for downstream stacks |
-| `active_account_ou_ids` | Map of account name → its declared OU ID excluding warm and suspended accounts — OU-resolved deployment targets for downstream stacks; a quarantined account keeps its declared OU here |
+| `active_account_ids` | Map of account name → account ID excluding warm and suspended accounts, and with `filter_by_state` the accounts whose state is not `ACTIVE` — the deployment targets for downstream stacks |
+| `active_account_ou_ids` | Map of account name → its declared OU ID excluding warm and suspended accounts, and with `filter_by_state` the accounts whose state is not `ACTIVE` — OU-resolved deployment targets for downstream stacks; a quarantined account keeps its declared OU here |
 | `quarantined_account_names` | Names of accounts marked `quarantined = true`; they are created inside the quarantine OU and released by `quarantined = false` |
 
 ## Resources
@@ -55,6 +58,7 @@ The module creates the resource types below. They are grouped by the file that d
 | `main.tf` | `aws_organizations_account`, `aws_ssm_parameter`, `aws_iam_account_alias` |
 | `sso.tf` | `aws_identitystore_user`, `aws_ssoadmin_account_assignment`, `aws_ssoadmin_permission_set`, `aws_ssoadmin_managed_policy_attachment`, `aws_ssoadmin_permission_set_inline_policy`, `aws_ssoadmin_customer_managed_policy_attachment`, `aws_ssoadmin_permissions_boundary_attachment` |
 | `warming.tf` | `aws_ssm_document` |
+| `contacts.tf` | `aws_account_alternate_contact`, `aws_account_primary_contact` |
 
 ## Providers
 
@@ -134,6 +138,99 @@ custom quarantine SCP document must exempt the access role itself.
 Setting the flag on an account that already exists moves it into the
 quarantine OU, under deny-all for its workloads, on the next apply; the flag
 is meant for new entries.
+
+## Account contacts
+
+Every AWS account carries a primary contact (the billing address) and up to
+three alternate contacts, one each for `BILLING`, `OPERATIONS` and
+`SECURITY`. AWS notifies the alternate contact on matters of its type.
+`alternate_contacts` and `primary_contact` write the same contacts into every
+account this module creates: one `aws_account_alternate_contact` per account
+and declared type, one `aws_account_primary_contact` per account while
+`primary_contact` is set. The management account makes the calls and names
+the member account through the `account_id` parameter of the AWS Account
+Management API. Both inputs default to empty and then plan nothing.
+
+**Precondition.** AWS accepts `account_id` only from the management account
+(or the delegated administrator for Account Management) of an organization
+with all features enabled and trusted access for AWS Account Management,
+service principal `account.amazonaws.com`. The organization module owns the
+trusted-access list. Add the principal through its
+`additional_aws_service_access_principals` and apply the organization first.
+Until then every contact call fails with `AccessDeniedException`. The
+management account cannot name its own ID, so this module never touches its
+own contacts.
+
+```hcl
+alternate_contacts = {
+  SECURITY = {
+    name          = "Security Team"
+    title         = "Security"
+    email_address = "aws-security@example.com"
+    phone_number  = "+49 30 1234562"
+  }
+}
+
+primary_contact = {
+  full_name       = "Example Corp Cloud Platform"
+  company_name    = "Example Corp"
+  phone_number    = "+49 30 1234567"
+  address_line_1  = "Example Street 1"
+  city            = "Berlin"
+  state_or_region = "Berlin"
+  postal_code     = "10115"
+  country_code    = "DE"
+}
+```
+
+The fields are checked at plan time against the limits of the AWS Account
+Management API. An alternate contact needs a `name` (1-64 characters), a
+`title` (1-50), an `email_address` of the form `name@domain.tld` (at most
+254) and a `phone_number` of digits, spaces, parentheses, plus and hyphen (at
+most 25). The primary contact needs `full_name` (1-50), `phone_number` in
+international format with a leading `+` (at most 20), `address_line_1`
+(1-60), `city` (1-50), `postal_code` (1-20) and the two-letter upper-case
+`country_code`. `state_or_region` is required for `US`, `CA`, `GB`, `DE`,
+`JP`, `IN` and `BR`. `address_line_2`, `address_line_3`, `company_name`,
+`district_or_county` and `website_url` are optional. The API call does not
+verify a changed phone number of the primary contact. Where a country demands
+it, AWS verifies the number through its own `SendPhoneNumberVerification`
+flow.
+
+A contact type removed from `alternate_contacts` is deleted from every account
+on the next apply. Setting `primary_contact` back to `null` only forgets the
+resources. The API has no delete for a primary contact, so the information
+stays in the accounts until a new value replaces it.
+
+## Account state
+
+AWS Organizations reports one of five states for every account. `ACTIVE` is
+the working state. `PENDING_ACTIVATION` means the sign-up is not complete:
+phone verification or payment information is still missing. `SUSPENDED`
+means AWS has restricted the account. `PENDING_CLOSURE` and `CLOSED` follow a
+closure. Only an `ACTIVE` account accepts the role assumptions the downstream
+stacks make. The module reads the state from the account itself, not from the
+declaration, so a console action or a closure shows up on the next plan.
+
+The check `inactive_accounts_named` lists every account whose state is not
+`ACTIVE`, with its state, on every plan and apply, whatever the setting of
+`filter_by_state`. An account created by this module is `ACTIVE` when the
+apply returns, because the provider waits for the creation request to
+succeed. An account that reports `PENDING_ACTIVATION` has an unfinished
+sign-up to complete in that account. Once it is complete, a new plan no
+longer names the account. The state of a new account is known only after the
+apply. The plan that creates it therefore defers the check to the apply, and
+Terraform says so in a warning. With the filter on, that plan also renders
+`active_account_ids` and `active_account_ou_ids` as known after apply.
+
+`filter_by_state = true` leaves non-`ACTIVE` accounts out of
+`active_account_ids` and `active_account_ou_ids`. The stacks that read them as
+their deployment targets then no longer configure such an account, exactly as
+for an account declared in an ignored OU. `account_ids` and `accounts` keep
+it. Turning the filter on in a deployment that already holds a non-`ACTIVE`
+account changes those stacks' target lists in their next plan: read that plan
+before applying it. With the filter off (the default) the two outputs are
+what they were before the toggle existed.
 
 ## Usage Example
 

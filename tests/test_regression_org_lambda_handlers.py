@@ -6,7 +6,9 @@ The two defects pinned:
   target's allow-list attachment was destroyed in the same apply.
 - scp-revert.tf: the UpdatePolicy "revert" wrote the CURRENT (tampered)
   content back and returned "Revert completed"; TLZDeploymentRole and the
-  function's own role were not excluded.
+  function's own role were not excluded. Later: the exemption matched a
+  substring of the whole caller ARN instead of the exact role name, and a
+  failed revert was answered with status 500 instead of raising.
 
 What runs here is the code the module ships: each handler is read from its
 heredoc in the .tf file and executed against a stub organizations client, so
@@ -215,5 +217,154 @@ def test_regression_exempt_principal_arn_skips_revert(revert, monkeypatch):
     monkeypatch.setenv("SCP_REVERT_EXEMPT_ARNS", json.dumps([OPERATOR]))
     stub, handler = revert
     result = handler.lambda_handler(detach_event("p-managed", OPERATOR), None)
+    assert stub.calls == []
+    assert result["body"].startswith("Skipped")
+
+
+def principal_event(caller_arn):
+    # An IAM user or an assumed-role session: userIdentity.arn carries the
+    # caller and there is no sessionIssuer.
+    return {
+        "detail": {
+            "eventName": "UpdatePolicy",
+            "requestParameters": {"policyId": "p-managed"},
+            "userIdentity": {"arn": caller_arn},
+        }
+    }
+
+
+@pytest.mark.parametrize("caller_arn", [
+    "arn:aws:iam::123456789012:user/x-Deployment",
+    "arn:aws:iam::123456789012:role/evil-Deployment/Admin",
+    "arn:aws:iam::123456789012:role/MyOrganizationAccountAccessRoleX",
+])
+def test_regression_exemption_requires_the_exact_role_name(revert, caller_arn):
+    # regression: the built-in exemption was a substring match over the whole
+    # caller ARN, so a user, a path or a role whose name merely contained
+    # "-Deployment" or "OrganizationAccountAccessRole" was never reverted. Any
+    # principal with the Organizations write permissions could pick such a name.
+    stub, handler = revert
+    result = handler.lambda_handler(principal_event(caller_arn), None)
+    assert stub.calls == [("update", "p-managed", SCP)]
+    assert result["statusCode"] == 200
+
+
+@pytest.mark.parametrize("caller_arn", [
+    "arn:aws:iam::123456789012:role/TLZDeploymentRole",
+    "arn:aws:iam::123456789012:role/OrganizationAccountAccessRole",
+    "arn:aws:sts::123456789012:assumed-role/AWSControlTowerExecution/x",
+])
+def test_trusted_automation_roles_are_exempt_by_exact_name(revert, caller_arn):
+    stub, handler = revert
+    result = handler.lambda_handler(principal_event(caller_arn), None)
+    assert stub.calls == []
+    assert result["body"].startswith("Skipped")
+
+
+def test_regression_failed_revert_raises(revert, monkeypatch):
+    # regression: every exception was caught and answered with status 500,
+    # which counts as a successful asynchronous invocation: no retry, nothing
+    # in the dead-letter queue, and only "change detected" for a revert that
+    # never happened.
+    stub, handler = revert
+
+    def attach_policy(PolicyId, TargetId):
+        raise RuntimeError("AccessDeniedException")
+
+    monkeypatch.setattr(stub, "attach_policy", attach_policy)
+    with pytest.raises(RuntimeError):
+        handler.lambda_handler(detach_event("p-managed", OPERATOR), None)
+
+
+def attach_event(policy_id, target_id, caller_arn=OPERATOR, error_code=None):
+    # The Organizations user guide's CloudTrail example for AttachPolicy:
+    # requestParameters carries policyId and targetId; a call AWS refused
+    # carries errorCode as well and attached nothing.
+    detail = {
+        "eventName": "AttachPolicy",
+        "requestParameters": {"policyId": policy_id, "targetId": target_id},
+        "userIdentity": {"sessionContext": {"sessionIssuer": {"arn": caller_arn}}},
+    }
+    if error_code:
+        detail["errorCode"] = error_code
+    return {"detail": detail}
+
+
+MANAGED_ATTACHMENTS = {"ou-a": ["p-managed"], "r-abc1": ["p-managed"]}
+
+
+@pytest.fixture
+def attach_action(revert, monkeypatch):
+    def configure(action):
+        monkeypatch.setenv("SCP_REVERT_ATTACH_POLICY_ACTION", action)
+        if action == "detach":
+            monkeypatch.setenv("SCP_REVERT_MANAGED_ATTACHMENTS", json.dumps(MANAGED_ATTACHMENTS))
+        return revert
+
+    return configure
+
+
+def test_attach_policy_is_not_handled_by_default(revert):
+    # Default: AttachPolicy is not in the event pattern, and a stray event
+    # gets today's answer.
+    stub, handler = revert
+    result = handler.lambda_handler(attach_event("p-foreign", "ou-a"), None)
+    assert stub.calls == []
+    assert result["statusCode"] == 409
+    assert "not handled" in result["body"]
+
+
+def test_attach_policy_report_names_the_attachment_and_writes_nothing(attach_action):
+    # report: the SNS target of the rule carries the alert; the function
+    # makes no Organizations write.
+    stub, handler = attach_action("report")
+    result = handler.lambda_handler(attach_event("p-foreign", "ou-a"), None)
+    assert stub.calls == []
+    assert result["statusCode"] == 409
+    assert "p-foreign was attached to ou-a" in result["body"]
+
+
+def test_attach_policy_detach_undoes_the_attach_on_a_managed_target(attach_action):
+    stub, handler = attach_action("detach")
+    result = handler.lambda_handler(attach_event("p-foreign", "ou-a"), None)
+    assert stub.calls == [("detach", "p-foreign", "ou-a")]
+    assert result["statusCode"] == 200
+
+
+def test_attach_policy_detach_only_reports_an_unmanaged_target(attach_action):
+    stub, handler = attach_action("detach")
+    result = handler.lambda_handler(attach_event("p-foreign", "ou-elsewhere"), None)
+    assert stub.calls == []
+    assert result["statusCode"] == 409
+    assert "does not manage" in result["body"]
+
+
+def test_attach_policy_detach_leaves_the_landing_zones_own_attachment(attach_action):
+    # The pair this module attaches itself is never detached: a successful
+    # AttachPolicy of it only put back what an apply declares.
+    stub, handler = attach_action("detach")
+    result = handler.lambda_handler(attach_event("p-managed", "ou-a"), None)
+    assert stub.calls == []
+    assert result["statusCode"] == 200
+
+
+def test_attach_policy_that_aws_refused_is_not_undone(attach_action):
+    # A refused call (AccessDenied, DuplicatePolicyAttachmentException) is a
+    # CloudTrail event too, with errorCode; nothing was attached, so a detach
+    # would remove an attachment the call never made.
+    stub, handler = attach_action("detach")
+    result = handler.lambda_handler(
+        attach_event("p-foreign", "ou-a", error_code="AccessDenied"), None)
+    assert stub.calls == []
+    assert result["statusCode"] == 200
+
+
+@pytest.mark.parametrize("caller_arn", [
+    "arn:aws:iam::123456789012:role/TLZDeploymentRole",
+    "arn:aws:iam::123456789012:role/tlz-policy-strategy-detach-lambda",
+])
+def test_attach_policy_by_an_exempt_caller_is_skipped(attach_action, caller_arn):
+    stub, handler = attach_action("detach")
+    result = handler.lambda_handler(attach_event("p-foreign", "ou-a", caller_arn), None)
     assert stub.calls == []
     assert result["body"].startswith("Skipped")

@@ -114,10 +114,10 @@
       "Resource": "*",
       "Condition": {
         "StringEquals": {
-          "aws:SourceAccount": "${account_id}"
+          "aws:SourceOrgID": "${organization_id}"
         },
         "ArnLike": {
-          "aws:SourceArn": "${arn_prefix}:logs:${region}:${account_id}:*"
+          "aws:SourceArn": "${arn_prefix}:logs:${region}:*:*"
         }
       }
     },
@@ -175,6 +175,15 @@
           "aws:SourceArn": "${arn_prefix}:cloudtrail:${region}:${account_id}:eventdatastore/*"
         }
       }
-    }
+    }%{ if control_tower_log_archive_role_arns_json != "[]" },
+    {
+      "Sid": "AllowControlTowerLogArchiveDecrypt",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": ${control_tower_log_archive_role_arns_json}
+      },
+      "Action": "kms:Decrypt",
+      "Resource": "*"
+    }%{ endif }
   ]
 }

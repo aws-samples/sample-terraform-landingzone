@@ -122,6 +122,11 @@ generate "member_roles" {
       type    = map(string)
       default = {}
     }
+
+    variable "create_config_service_linked_role" {
+      type    = bool
+      default = false
+    }
     EOF
     ],
     [for name, id in dependency.accounts.outputs.active_account_ids :
@@ -131,14 +136,15 @@ generate "member_roles" {
         source    = "${get_repo_root()}/modules/member-roles"
         providers = { aws = aws.acct_${id} }
 
-        account_name              = "${name}"
-        account_id                = "${id}"
-        account_ou_id             = lookup(var.account_ou_ids, "${name}", "")
-        account_ou_names          = ${jsonencode(lookup(local.ou.locals.ou_chain, lookup(local.ou.locals.account_ou, name, ""), []))}
-        ou_name_to_id             = var.ou_name_to_id
-        partition                 = "${local.partition}"
-        roles                     = var.roles
-        customer_managed_policies = var.customer_managed_policies
+        account_name                      = "${name}"
+        account_id                        = "${id}"
+        account_ou_id                     = lookup(var.account_ou_ids, "${name}", "")
+        account_ou_names                  = ${jsonencode(lookup(local.ou.locals.ou_chain, lookup(local.ou.locals.account_ou, name, ""), []))}
+        ou_name_to_id                     = var.ou_name_to_id
+        partition                         = "${local.partition}"
+        roles                             = var.roles
+        customer_managed_policies         = var.customer_managed_policies
+        create_config_service_linked_role = var.create_config_service_linked_role
       }
       EOF
     ],
@@ -168,4 +174,8 @@ inputs = {
   customer_managed_policies = local.compliance.locals.customer_managed_policies
   ou_name_to_id             = dependency.organization.outputs.ou_name_to_id
   account_ou_ids            = dependency.accounts.outputs.active_account_ou_ids
+  # The AWS Config service-linked role in every member account; false (the
+  # module default) plans nothing and leaves the role to the getting-started
+  # step, so a deployment without the key sees no change.
+  create_config_service_linked_role = try(local.common.locals.create_config_service_linked_role, false)
 }

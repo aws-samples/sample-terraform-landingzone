@@ -329,7 +329,11 @@ run "logging_central_bucket_encryption_names_the_customer_managed_key" {
 # VPC flow logs to S3 are written by delivery.logs. Unless both the log bucket
 # key and the central bucket policy name that principal, delivery into the
 # SSE-KMS central bucket (and the dedicated flow log bucket, which uses the
-# same key) fails. Both grants are scoped to this account.
+# same key) fails. A member account's flow logs land under
+# AWSLogs/<member account>/ (or AWSLogs/aws-account-id=<member account>/), so
+# both grants admit the whole organization by aws:SourceOrgID and keep the
+# logs service of this region as aws:SourceArn; a grant on the deploying
+# account alone refused every member account's delivery.
 run "regression_log_delivery_is_granted_on_key_and_central_bucket" {
   command = plan
 
@@ -348,10 +352,11 @@ run "regression_log_delivery_is_granted_on_key_and_central_bucket" {
       s.Sid == "AllowLogDeliveryEncrypt"
       && s.Principal.Service == "delivery.logs.amazonaws.com"
       && contains(s.Action, "kms:GenerateDataKey*")
-      && s.Condition.StringEquals["aws:SourceAccount"] == "111111111111"
-      && s.Condition.ArnLike["aws:SourceArn"] == "arn:aws:logs:eu-central-1:111111111111:*"
+      && try(s.Condition.StringEquals["aws:SourceOrgID"], "") == "o-abcd1234567"
+      && !contains(keys(s.Condition.StringEquals), "aws:SourceAccount")
+      && s.Condition.ArnLike["aws:SourceArn"] == "arn:aws:logs:eu-central-1:*:*"
     ])
-    error_message = "The log bucket key must let delivery.logs generate data keys for this account's log deliveries only."
+    error_message = "The log bucket key must let delivery.logs generate data keys for log deliveries from any account of the organization (aws:SourceOrgID, aws:SourceArn of this region's logs service), not for the deploying account alone."
   }
 
   assert {
@@ -360,12 +365,15 @@ run "regression_log_delivery_is_granted_on_key_and_central_bucket" {
       s.Sid == "AWSLogDeliveryWrite"
       && s.Principal.Service == "delivery.logs.amazonaws.com"
       && s.Action == "s3:PutObject"
-      && s.Condition.StringEquals["aws:SourceAccount"] == "111111111111"
+      && try(s.Condition.StringEquals["aws:SourceOrgID"], "") == "o-abcd1234567"
+      && !contains(keys(s.Condition.StringEquals), "aws:SourceAccount")
       && s.Condition.StringEquals["s3:x-amz-acl"] == "bucket-owner-full-control"
-      && s.Condition.ArnLike["aws:SourceArn"] == "arn:aws:logs:eu-central-1:111111111111:*"
-      && alltrue([for r in s.Resource : strcontains(r, "AWSLogs/") && strcontains(r, "111111111111/*")])
+      && s.Condition.ArnLike["aws:SourceArn"] == "arn:aws:logs:eu-central-1:*:*"
+      && contains(s.Resource, "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1/*AWSLogs/*")
+      && contains(s.Resource, "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1/*AWSLogs/aws-account-id=*/*")
+      && alltrue([for r in s.Resource : !strcontains(r, "111111111111")])
     ])
-    error_message = "The central bucket policy must let delivery.logs write under AWSLogs/<this account>/ only, for this account's log deliveries."
+    error_message = "The central bucket policy must let delivery.logs write under AWSLogs/<any account>/ and AWSLogs/aws-account-id=<any account>/ for log deliveries from any account of the organization (aws:SourceOrgID), with bucket-owner-full-control, not under the deploying account's prefix alone."
   }
 
   assert {
@@ -373,9 +381,11 @@ run "regression_log_delivery_is_granted_on_key_and_central_bucket" {
       for s in local.central_log_bucket_base_policy.Statement :
       s.Sid == "AWSLogDeliveryAclCheck"
       && s.Principal.Service == "delivery.logs.amazonaws.com"
-      && s.Condition.StringEquals["aws:SourceAccount"] == "111111111111"
+      && try(s.Condition.StringEquals["aws:SourceOrgID"], "") == "o-abcd1234567"
+      && !contains(keys(s.Condition.StringEquals), "aws:SourceAccount")
+      && s.Condition.ArnLike["aws:SourceArn"] == "arn:aws:logs:eu-central-1:*:*"
     ])
-    error_message = "The central bucket policy must let delivery.logs read the bucket ACL for this account's log deliveries."
+    error_message = "The central bucket policy must let delivery.logs read the bucket ACL for log deliveries from any account of the organization (aws:SourceOrgID), not for the deploying account alone."
   }
 }
 
@@ -603,6 +613,71 @@ run "export_source_account_invalid_rejected" {
   }
 
   expect_failures = [var.finding_export_source_account_ids]
+}
+
+# -----------------------------------------------------------------------------
+# 2f''. The log bucket key admits the Control Tower read-only role of the
+# Log Archive account
+# -----------------------------------------------------------------------------
+# When this key encrypts the centralized logging of a Control Tower landing
+# zone, the Audit account reads the archived objects through
+# aws-controltower-ReadOnlyExecutionRole in the Log Archive account, which
+# needs kms:Decrypt on the key. The grant exists only for the role ARNs
+# passed in; with the empty default the generated document is unchanged.
+run "regression_key_policy_without_control_tower_roles_is_unchanged" {
+  command = plan
+
+  assert {
+    condition = tolist([for s in local.log_bucket_kms_policy.Statement : s.Sid]) == tolist([
+      "EnableRootAccountAccess",
+      "AllowCloudTrailEncrypt",
+      "AllowCloudTrailSnsTopicEncrypt",
+      "AllowConfigEncrypt",
+      "AllowCloudWatchLogsEncrypt",
+      "AllowKinesisEncrypt",
+      "AllowFirehoseEncrypt",
+      "AllowLogDeliveryEncrypt",
+      "AllowGuardDutyEncrypt",
+      "AllowMacieEncrypt",
+      "AllowCloudTrailEncryptEventDataStore",
+    ])
+    error_message = "Without control_tower_log_archive_role_arns the log bucket key policy must keep exactly the statements it has always carried."
+  }
+}
+
+run "control_tower_log_archive_roles_are_granted_decrypt_on_the_log_bucket_key" {
+  command = plan
+
+  variables {
+    control_tower_log_archive_role_arns = ["arn:aws:iam::210987654321:role/aws-controltower-ReadOnlyExecutionRole"]
+  }
+
+  assert {
+    condition = anytrue([
+      for s in local.log_bucket_kms_policy.Statement :
+      s.Sid == "AllowControlTowerLogArchiveDecrypt"
+      && s.Effect == "Allow"
+      && tolist(s.Principal.AWS) == tolist(["arn:aws:iam::210987654321:role/aws-controltower-ReadOnlyExecutionRole"])
+      && s.Action == "kms:Decrypt"
+      && s.Resource == "*"
+    ])
+    error_message = "The log bucket key must grant kms:Decrypt, and nothing more, to every control_tower_log_archive_role_arns entry."
+  }
+
+  assert {
+    condition     = length([for s in local.log_bucket_kms_policy.Statement : s if s.Sid == "AllowControlTowerLogArchiveDecrypt"]) == 1
+    error_message = "The Control Tower grant must be one statement."
+  }
+}
+
+run "control_tower_log_archive_role_arn_invalid_rejected" {
+  command = plan
+
+  variables {
+    control_tower_log_archive_role_arns = ["aws-controltower-ReadOnlyExecutionRole"]
+  }
+
+  expect_failures = [var.control_tower_log_archive_role_arns]
 }
 
 # -----------------------------------------------------------------------------
@@ -1707,6 +1782,110 @@ run "logging_cloudtrail_management_events_disabled" {
   assert {
     condition     = aws_cloudtrail.org_trail.advanced_event_selector[0].name == "S3DataEvents"
     error_message = "The management event selector must disappear when cloudtrail_management_events is false."
+  }
+}
+
+# 5d'. S3 data events leave the trail's own log buckets out.
+# -----------------------------------------------------------------------------
+# The organization trail and S3 server access logging write into the central
+# bucket and the access-logs bucket themselves; an S3DataEvents selector that
+# matched every object would record each of those deliveries as a data event
+# and feed the recording back into the same bucket. The selector therefore
+# carries a resources.ARN not_starts_with list naming the buckets this module
+# creates, with the trailing slash that scopes it to the objects. The list
+# holds exactly the buckets that exist: the access-logs entry is present only
+# with enable_separate_access_logs_bucket, never an empty or null entry.
+run "regression_s3_data_events_exclude_central_and_access_logs_buckets" {
+  command = plan
+
+  # Both ARNs are computed; pinned for the plan like the other bucket ARNs.
+  override_resource {
+    target          = aws_s3_bucket.central_logs
+    override_during = plan
+    values = {
+      arn = "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1"
+    }
+  }
+  override_resource {
+    target          = aws_s3_bucket.access_logs
+    override_during = plan
+    values = {
+      arn = "arn:aws:s3:::tlz-access-logs-210987654321-eu-central-1"
+    }
+  }
+
+  variables {
+    cloudtrail_s3_data_events          = true
+    enable_separate_access_logs_bucket = true
+  }
+
+  assert {
+    condition = anytrue([
+      for s in aws_cloudtrail.org_trail.advanced_event_selector : s.name == "S3DataEvents"
+      && anytrue([
+        for f in s.field_selector : f.field == "resources.ARN"
+        && toset(f.not_starts_with) == toset([
+          "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1/",
+          "arn:aws:s3:::tlz-access-logs-210987654321-eu-central-1/",
+        ])
+      ])
+    ])
+    error_message = "The S3DataEvents selector must carry a resources.ARN not_starts_with with exactly the central bucket and the access-logs bucket (ARN plus trailing slash) — otherwise the trail records its own log deliveries as data events."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in aws_cloudtrail.org_trail.advanced_event_selector : [
+        for f in s.field_selector : [for v in coalesce(f.not_starts_with, []) : v != ""]
+      ]
+    ]))
+    error_message = "No not_starts_with entry of the organization trail may be empty — CloudTrail rejects it."
+  }
+}
+
+run "regression_s3_data_events_exclude_only_the_buckets_that_exist" {
+  command = plan
+
+  override_resource {
+    target          = aws_s3_bucket.central_logs
+    override_during = plan
+    values = {
+      arn = "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1"
+    }
+  }
+
+  variables {
+    cloudtrail_s3_data_events          = true
+    enable_separate_access_logs_bucket = false
+  }
+
+  assert {
+    condition = anytrue([
+      for s in aws_cloudtrail.org_trail.advanced_event_selector : s.name == "S3DataEvents"
+      && anytrue([
+        for f in s.field_selector : f.field == "resources.ARN"
+        && f.not_starts_with == tolist(["arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1/"])
+      ])
+    ])
+    error_message = "Without the separate access-logs bucket the exclusion must name the central bucket alone — no placeholder for a bucket that does not exist."
+  }
+}
+
+run "regression_s3_data_events_off_leaves_no_bucket_exclusion" {
+  command = plan
+
+  variables {
+    cloudtrail_s3_data_events          = false
+    enable_separate_access_logs_bucket = true
+  }
+
+  assert {
+    condition = !anytrue(flatten([
+      for s in aws_cloudtrail.org_trail.advanced_event_selector : [
+        for f in s.field_selector : f.field == "resources.ARN"
+      ]
+    ]))
+    error_message = "With cloudtrail_s3_data_events = false the organization trail must carry no resources.ARN field selector — the exclusion exists only together with the S3 data events it scopes."
   }
 }
 
@@ -2949,6 +3128,69 @@ run "logging_account_subscription_policy_name_reaches_the_policy" {
   assert {
     condition     = aws_cloudwatch_log_account_policy.subscription[0].policy_name == "tlz-l4test-account-log-subscription"
     error_message = "cloudwatch_log_account_subscription.policy_name must reach the account policy."
+  }
+
+  # Without the processor there is no module-owned group to carve out, so the
+  # policy keeps no selection criteria and a deployment that applied it before
+  # plans no change.
+  assert {
+    condition     = aws_cloudwatch_log_account_policy.subscription[0].selection_criteria == null
+    error_message = "Without the record-processor Lambda an unset selection_criteria must stay null — anything else replaces the account policy of every existing deployment."
+  }
+}
+
+# regression: with the record-processor Lambda on, the account-wide policy
+# (scope ALL) subscribed the processor's own execution log group, so every
+# invocation's runtime lines re-entered the pipeline the processor serves —
+# a loop that never ended. An unset selection_criteria now carves that group
+# out; the name follows the declared group, not the variable.
+run "regression_account_subscription_default_excludes_the_processor_group" {
+  command = plan
+
+  variables {
+    cloudwatch_log_account_subscription = {
+      enabled     = true
+      policy_name = "tlz-l4test-account-log-subscription"
+    }
+    kinesis_pipeline_config = {
+      lambda_processor = {
+        enabled = true
+      }
+    }
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_account_policy.subscription[0].selection_criteria == "LogGroupName NOT IN [\"/aws/lambda/tlz-cw-log-processor\"]"
+    error_message = "With the record-processor Lambda on and selection_criteria unset, the account policy must exclude the processor's own log group /aws/lambda/tlz-cw-log-processor."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_account_policy.subscription[0].selection_criteria == "LogGroupName NOT IN [\"${aws_cloudwatch_log_group.firehose_processor[0].name}\"]"
+    error_message = "The default selection criteria must name the declared processor log group, so an operator-set function name cannot leave the group subscribed."
+  }
+}
+
+# An explicit selection_criteria is the operator's and stays as written, with
+# the processor on as well: the default fills only an unset value.
+run "regression_account_subscription_explicit_criteria_kept_with_processor" {
+  command = plan
+
+  variables {
+    cloudwatch_log_account_subscription = {
+      enabled            = true
+      policy_name        = "tlz-l4test-account-log-subscription"
+      selection_criteria = "LogGroupName NOT IN [\"/aws/lambda/noisy\"]"
+    }
+    kinesis_pipeline_config = {
+      lambda_processor = {
+        enabled = true
+      }
+    }
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_account_policy.subscription[0].selection_criteria == "LogGroupName NOT IN [\"/aws/lambda/noisy\"]"
+    error_message = "An explicit selection_criteria must reach the account policy unchanged, processor or not."
   }
 }
 

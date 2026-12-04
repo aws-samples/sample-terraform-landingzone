@@ -121,11 +121,14 @@ This creates the AWS Organization, OUs, SCPs, and member accounts. Requires two 
 (cd stacks && terragrunt run --all -- apply)    # Creates: Org, 8 OUs, SCPs, Accounts, SSM parameters
 
 # Before Pass 2: the AWS Config recorders reference the service-linked role
-# AWSServiceRoleForConfig and no stack creates it. Create it once in every
-# account that gets a recorder (management, Audit, Log-Archive, workload
+# AWSServiceRoleForConfig and no stack creates it by default. Create it once in
+# every account that gets a recorder (management, Audit, Log-Archive, workload
 # accounts), with a profile for that account; config.<dns_suffix> outside the
 # aws partition. "has been taken" means the role exists already. The recorders
 # follow enable_logging and come with Phase 2; the accounts exist after Pass 1.
+# Alternative for a member account: the member-roles module creates the role
+# when its input create_config_service_linked_role is true (default false; see
+# modules/member-roles/README.md). The management account keeps this step.
 aws iam create-service-linked-role --aws-service-name config.amazonaws.com --profile <account-profile>
 
 # Pass 2: Deploy the cross-account stacks of the Audit account

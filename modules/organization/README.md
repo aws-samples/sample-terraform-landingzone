@@ -32,7 +32,9 @@ Manages Organizational Units (OUs), Service Control Policies (SCPs), Tag Policie
 | `quarantine_detach_pipeline_names` | CodePipeline names whose `SUCCEEDED` state triggers the quarantine release notification; the rule matches no other pipeline. The rule sees pipelines of this account and region only | `list(string)` | `["tlz-deployment-pipeline"]` | no |
 | `quarantine_detach_topic_name` | Name of the quarantine-SCP detach notification topic (created with `enable_quarantine_auto_detach`). Same contract as `scp_revert_topic_name` (`CreateTopic` is an upsert; the default is the module's standard name, dormant while the toggle is off); must stay inside `tlz-` — see [Upsert-safe resource names](#upsert-safe-resource-names) | `string` | `"tlz-quarantine-scp-detach-notification"` | no |
 | `quarantine_detach_rule_name` | Name of the EventBridge rule that detects pipeline completion for the quarantine detach. Same contract as `scp_revert_rule_name` (`PutRule` is an upsert); must stay inside `tlz-` | `string` | `"tlz-quarantine-scp-pipeline-completion"` | no |
-| `enable_account_move_automation` | Log Organizations `CreateAccount` and `MoveAccount` events to a Lambda function's log group; the function moves no account. The rule, the function and its log group are created in `us-east-1`, where Organizations delivers its events, whatever region the stack runs in | `bool` | `false` | no |
+| `enable_account_move_automation` | Log Organizations `CreateAccount` and `MoveAccount` events to a Lambda function's log group; with `account_move_action` at its default the function moves no account, see [Account move enforcement](#account-move-enforcement). The rule, the function and its log group are created in `us-east-1`, where Organizations delivers its events, whatever region the stack runs in | `bool` | `false` | no |
+| `account_move_action` | What the account move function does with an account created or moved outside this configuration: `log` (writes the event, changes nothing), `report` (publishes to the SCP change alert topic what `enforce` would do; requires `enable_scp_revert_detection`) or `enforce` (quarantines an account `declared_account_ous` does not list and moves an account back to its declared OU; requires a non-empty `declared_account_ous`). `report` and `enforce` require `enable_account_move_automation` and `quarantine_ou_name`, see [Account move enforcement](#account-move-enforcement) | `string` | `"log"` | no |
+| `declared_account_ous` | The declared accounts, e-mail address to the name of the account's declared OU (the `organizational_unit_name` of each `accounts` entry); read with `account_move_action` `report` or `enforce`. Each value must be a declared `organizational_units` entry | `map(string)` | `{}` | no |
 | `account_move_log_retention_days` | Log retention in days for the account move automation | `number` | `90` | no |
 | `policy_strategy_detach_log_retention_days` | Retention of the policy-strategy detach Lambda's own execution log group `/aws/lambda/tlz-policy-strategy-detach` (`0` = never expire). See [Lambda execution log groups](#lambda-execution-log-groups) | `number` | `365` | no |
 | `policy_strategy_detach_log_kms_key_arn` | Optional KMS key ARN for encrypting that log group. Empty keeps the CloudWatch service default encryption; the module creates no key | `string` | `""` | no |
@@ -44,6 +46,7 @@ Manages Organizational Units (OUs), Service Control Policies (SCPs), Tag Policie
 | `scp_revert_rule_name` | Name of the EventBridge rule that detects SCP changes. Same contract as `scp_revert_topic_name` (`PutRule` is an upsert); must stay inside `tlz-` | `string` | `"tlz-scp-modification-detection"` | no |
 | `enable_scp_auto_revert` | Revert a detected SCP change automatically. Requires `enable_scp_revert_detection`. What is and is not reverted: [SCP change detection](#scp-change-detection) | `bool` | `false` | no |
 | `scp_revert_exempt_principal_arns` | IAM principal ARNs (exact, the role ARN with its path for an assumed role) whose SCP changes the auto-revert function never reverts; list the operator's own role when Terraform runs as it | `list(string)` | `[]` | no |
+| `scp_revert_attach_policy_action` | What the detection does with an `AttachPolicy` made outside this configuration: `none` (not watched), `report` (alert only) or `detach` (the function detaches the policy again from a target this module attaches SCPs to; requires `enable_scp_auto_revert`), see [SCP change detection](#scp-change-detection) | `string` | `"none"` | no |
 | `scp_auto_revert_dlq_name` | Name of the SCP auto-revert Lambda's SQS dead-letter queue (created with `enable_scp_auto_revert`). `CreateQueue` is idempotent on identical attributes, so the same apply-test contract applies; the Lambda policy's `sqs:SendMessage` grant follows the name. Not confined to `tlz-` (no guardrail names an SQS queue) — see [Upsert-safe resource names](#upsert-safe-resource-names) | `string` | `"tlz-scp-auto-revert-dlq"` | no |
 
 ## Policy Strategy
@@ -81,8 +84,9 @@ rejected — `FullAWSAccess` is the policy that strategy detaches.
 
 ### SCP attachment quota
 
-AWS Organizations attaches at most **5** SCPs directly to a single target
-(root, OU, or account); the quota is fixed. The module counts every SCP
+AWS Organizations attaches at most **10** SCPs directly to a single target
+(root, OU, or account); the quota is a hard limit (AWS raised it from 5 to
+10). The module counts every SCP
 attachment it manages per declared target — the `service_control_policies`
 entries plus the quarantine SCP and the pipeline SCP — and rejects the plan
 when a target exceeds the quota, before any attachment is attempted
@@ -114,7 +118,9 @@ service_control_policies = [
 ## SCP change detection
 
 `enable_scp_revert_detection` creates an EventBridge rule for `UpdatePolicy`,
-`DeletePolicy` and `DetachPolicy` and an SNS topic for the alerts. AWS
+`DeletePolicy` and `DetachPolicy` (and for `AttachPolicy` when
+`scp_revert_attach_policy_action` is not `none`) and an SNS topic for the
+alerts. AWS
 Organizations delivers these CloudTrail events to EventBridge in `us-east-1`
 only, so in the `aws` partition the rule, its targets, the topic and the
 auto-revert function with its queue and log group are created in `us-east-1`,
@@ -138,7 +144,7 @@ creates an account declared with `quarantined = true` inside this OU, so the
 account is never without the SCP, and configures it through the exempt access
 role. The release is a declaration change: `quarantined = false` on the
 account's entry and an apply of the accounts unit move the account to its
-declared OU. The OU takes one of the five SCP slots of its target, like any
+declared OU. The OU takes one of the ten SCP slots of its target, like any
 other quarantine target.
 
 `enable_quarantine_auto_detach` creates an EventBridge rule for `SUCCEEDED`
@@ -156,11 +162,90 @@ package. An `UpdatePolicy` on any other policy and a `DeletePolicy` are
 reported as not reverted; review those changes by hand. A `DetachPolicy` of a
 policy this module manages is undone by attaching the policy again; the detach
 of the quarantine SCP (its manual release) and of any other policy is reported
-as not reverted. Changes by `TLZDeploymentRole`, by the function's own role, by
-the existing exemption patterns and by the principals listed in
-`scp_revert_exempt_principal_arns` (exact ARN) are not reverted. On the default
-path Terraform runs as the operator's own principal, which no pattern matches:
-list its role ARN there, or the function re-attaches what an apply detaches.
+as not reverted. Changes by the roles `TLZDeploymentRole`,
+`OrganizationAccountAccessRole` and `AWSControlTowerExecution`, by the
+function's own role and by the allow-list detach function of this module are
+not reverted. A role is recognized by its exact name, read from the role ARN
+(after any path) or from an assumed-role ARN. No substring of the caller ARN
+counts: a user, a path or a role whose name merely contains one of these names
+is reverted like any other caller. Roles you trust beyond these, the operator's
+own role included, go into `scp_revert_exempt_principal_arns` (exact ARN). On
+the default path Terraform runs as the operator's own principal, which no
+built-in name matches. List its role ARN there, or the function re-attaches
+what an apply detaches. The exemption decides only whether a change is undone.
+A principal that holds `organizations:UpdatePolicy`, `DetachPolicy` or
+`DeletePolicy` in the management account can still make the change, so keep
+those permissions on the trusted roles alone. A revert that fails (an access
+denial, a throttled call) is retried by Lambda twice. After that the event is
+delivered to the dead-letter queue `scp_auto_revert_dlq_name`, so no failed
+revert is lost behind the "change detected" alert.
+
+An `AttachPolicy` made outside this configuration is not watched by default.
+A policy attached by hand takes a slot of the target and, for an SCP,
+restricts every account below it. `scp_revert_attach_policy_action` chooses
+what the detection does with it. `report` adds `AttachPolicy` to the rule, so
+the topic alerts on it; the function changes nothing. `detach` alerts the same
+way and, when the target is a root, OU or account this module attaches SCPs
+to, the function detaches the policy again. An attachment this module declares
+itself is left alone: a successful `AttachPolicy` of it only put back what an
+apply declares. An attachment to any other target is reported only. A call AWS
+refused (`AccessDenied`, a duplicate attachment, a policy type not enabled) is
+recorded by CloudTrail with an `errorCode`; it attached nothing and nothing is
+detached for it. The exemptions above apply. `detach` requires
+`enable_scp_auto_revert` and grants the function's role
+`organizations:DetachPolicy`; `none` and `report` leave the role's policy as
+it is. The function reads the declared attachments from its environment
+(`SCP_REVERT_MANAGED_ATTACHMENTS`, target ID to policy IDs). With `detach` on,
+a change of the SCP attachments therefore updates the function; with `none`
+and `report` its variables do not carry the list.
+
+## Account move enforcement
+
+`enable_account_move_automation` creates an EventBridge rule for the
+Organizations `CreateAccount` and `MoveAccount` calls and a Lambda function
+that writes them to its log group. `account_move_action` decides what else the
+function does. `log`, the default, changes nothing: the function moves no
+account and its role holds `organizations:DescribeAccount` and `ListParents`
+only.
+
+`report` and `enforce` compare each account with `declared_account_ous`: the
+e-mail address of every declared account with the name of its declared OU,
+the `organizational_unit_name` of the `accounts` entries. The function
+resolves the names through this module's OU IDs. Account creation is
+asynchronous. The `CreateAccount` call carries no account ID and CloudTrail
+masks the e-mail, so the rule also delivers the `CreateAccountResult` service
+event, which carries the ID, and the function reads the e-mail with
+`DescribeAccount`. An account whose e-mail is not declared is a finding; so is
+a `MoveAccount` whose destination is neither the account's declared OU nor the
+quarantine OU. A move into the quarantine OU is never undone: quarantine is
+the restrictive direction, and the release of a quarantined account is a
+declaration change (`quarantined = false`), as under [Quarantine
+release](#quarantine-release). Moves by the roles `TLZDeploymentRole`,
+`OrganizationAccountAccessRole` and `AWSControlTowerExecution`, by the
+function's own role and by the principals in
+`scp_revert_exempt_principal_arns` are intended and never undone. The role is
+recognized by its exact name, as for the SCP auto-revert. On the default path
+Terraform runs as the operator's own principal: list its role ARN, or the
+function undoes the moves an apply of the accounts unit makes.
+
+`report` publishes every finding to the SCP change alert topic with what
+`enforce` would do and moves nothing; it requires `enable_scp_revert_detection`
+and grants the function's role `sns:Publish` on the topic and the data-key
+grant on the topic's key. Set it first and read the findings before enforcing.
+`enforce` attaches the quarantine SCP to an undeclared account and moves the
+account into `quarantine_ou_name`, and moves an account back to its declared
+OU after a move elsewhere. An account whose declared OU the function cannot
+resolve is logged as `NOT MOVED` and never moved; so is an undeclared account
+that was moved. A call AWS refused (`errorCode` in the event) moved nothing and
+is left alone. `enforce` requires a non-empty `declared_account_ous`, refused
+at plan: with an empty map every account that is created would be
+quarantined. It grants the role `organizations:MoveAccount` and
+`AttachPolicy`. A move or attach that fails raises, so Lambda retries it twice;
+the function has no dead-letter queue, so a finding whose retries fail stays
+in the function's log group only. The function reads the declared map, the
+quarantine OU and SCP IDs and the exempt principals from its environment. With
+`report` or `enforce` a change of the declared accounts therefore updates the
+function; with `log` it carries no variables.
 
 ## Outputs
 

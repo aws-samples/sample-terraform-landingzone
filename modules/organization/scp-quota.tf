@@ -1,9 +1,10 @@
 # =============================================================================
 # SCP attachment quota (plan-time check)
 # =============================================================================
-# AWS Organizations attaches at most 5 service control policies directly to a
-# single target — root, OU, or account. The quota is fixed and cannot be
-# raised. Every SCP attachment this module manages is known at plan time: the
+# AWS Organizations attaches at most 10 service control policies directly to a
+# single target — root, OU, or account (AWS raised this quota from 5 to 10).
+# The quota is a hard limit and cannot be raised by request. Every SCP
+# attachment this module manages is known at plan time: the
 # entries of var.service_control_policies, the quarantine SCP and the pipeline
 # SCP. A target pushed past the quota is therefore rejected before any
 # attachment is attempted, instead of failing halfway through an apply with
@@ -20,9 +21,10 @@
 # declared attachments is the part the plan can guarantee.
 
 locals {
-  # AWS Organizations quota: SCPs directly attached per target. Fixed by AWS,
-  # not configurable — a variable would only invite values AWS rejects.
-  scp_attachments_per_target_quota = 5
+  # AWS Organizations quota: SCPs directly attached per target. A hard limit
+  # set by AWS, not configurable — a variable would only invite values AWS
+  # rejects.
+  scp_attachments_per_target_quota = 10
 
   # Every SCP attachment this module manages, as declared target strings.
   # Tag, backup, RCP, declarative and chatbot policies carry their own,
@@ -48,7 +50,7 @@ locals {
   scp_quota_error = join(" ", [
     "SCP quota exceeded for [${join(", ", local.scp_quota_exceeded_targets)}]:",
     "AWS Organizations attaches at most ${local.scp_attachments_per_target_quota}",
-    "service control policies directly to one target, counting the",
+    "service control policies directly to one target (a hard limit), counting the",
     "service_control_policies entries plus the quarantine and pipeline SCPs.",
     "Merge policy documents or remove targets. Attachments created outside",
     "this configuration (the AWS default FullAWSAccess under the deny-list",

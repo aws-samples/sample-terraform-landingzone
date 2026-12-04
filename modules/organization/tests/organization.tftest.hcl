@@ -1364,12 +1364,12 @@ run "rcp_strategy_bounds_rejected" {
 # -----------------------------------------------------------------------------
 # SCP attachment quota
 #
-# AWS Organizations attaches at most 5 SCPs directly to one target. The module
+# AWS Organizations attaches at most 10 SCPs directly to one target. The module
 # counts its own attachments per declared target — service_control_policies
-# plus quarantine and pipeline SCP — and rejects the plan on the sixth.
+# plus quarantine and pipeline SCP — and rejects the plan on the eleventh.
 # -----------------------------------------------------------------------------
 
-run "scp_quota_five_attachments_on_one_target_pass" {
+run "scp_quota_ten_attachments_on_one_target_pass" {
   command = plan
 
   variables {
@@ -1377,7 +1377,7 @@ run "scp_quota_five_attachments_on_one_target_pass" {
       { name = "Workloads" },
     ]
     service_control_policies = [
-      for i in range(5) : {
+      for i in range(10) : {
         name    = "quota-scp-${i}"
         content = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"organizations:LeaveOrganization\",\"Resource\":\"*\"}]}"
         targets = ["Workloads"]
@@ -1386,12 +1386,12 @@ run "scp_quota_five_attachments_on_one_target_pass" {
   }
 
   assert {
-    condition     = length(aws_organizations_policy_attachment.scp) == 5
-    error_message = "Five SCPs on one target sit exactly at the AWS quota and must plan."
+    condition     = length(aws_organizations_policy_attachment.scp) == 10
+    error_message = "Ten SCPs on one target sit exactly at the AWS quota and must plan."
   }
 }
 
-run "scp_quota_sixth_attachment_aborts" {
+run "scp_quota_eleventh_attachment_aborts" {
   command = plan
 
   variables {
@@ -1399,7 +1399,7 @@ run "scp_quota_sixth_attachment_aborts" {
       { name = "Workloads" },
     ]
     service_control_policies = [
-      for i in range(6) : {
+      for i in range(11) : {
         name    = "quota-scp-${i}"
         content = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"organizations:LeaveOrganization\",\"Resource\":\"*\"}]}"
         targets = ["Workloads"]
@@ -1416,20 +1416,20 @@ run "scp_quota_counts_the_quarantine_scp" {
   command = plan
 
   variables {
-    # Four list entries plus the quarantine SCP on the same OU: the merged
-    # count reaches exactly 5 and the plan passes. The count assertion proves
-    # the cross-source merge — the list alone contributes only 4. (The
+    # Nine list entries plus the quarantine SCP on the same OU: the merged
+    # count reaches exactly 10 and the plan passes. The count assertion proves
+    # the cross-source merge — the list alone contributes only 9. (The
     # pipeline SCP joins the same concat in scp-quota.tf; its target is an
     # ou- ID by contract, which the target-resolution precondition keeps out
     # of the name-based lists, so a collision scenario cannot be declared
-    # here. The hard failure itself is proven by the sixth-attachment run —
+    # here. The hard failure itself is proven by the eleventh-attachment run —
     # which resource reports a shared precondition first is graph order, not
     # a stable contract.)
     organizational_units = [
       { name = "Workloads" },
     ]
     service_control_policies = [
-      for i in range(4) : {
+      for i in range(9) : {
         name    = "quota-scp-${i}"
         content = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"organizations:LeaveOrganization\",\"Resource\":\"*\"}]}"
         targets = ["Workloads"]
@@ -1440,13 +1440,13 @@ run "scp_quota_counts_the_quarantine_scp" {
   }
 
   assert {
-    condition     = local.scp_attachment_count_by_target["Workloads"] == 5
-    error_message = "The quota count must merge the service_control_policies entries (4) with the quarantine SCP (1) on the same target."
+    condition     = local.scp_attachment_count_by_target["Workloads"] == 10
+    error_message = "The quota count must merge the service_control_policies entries (9) with the quarantine SCP (1) on the same target."
   }
 
   assert {
     condition     = length(local.scp_quota_exceeded_targets) == 0
-    error_message = "Five attachments sit exactly at the quota — no target may be reported as exceeded."
+    error_message = "Ten attachments sit exactly at the quota — no target may be reported as exceeded."
   }
 }
 # -----------------------------------------------------------------------------
@@ -2411,4 +2411,381 @@ run "quarantine_ou_must_be_declared" {
   }
 
   expect_failures = [var.quarantine_ou_name]
+}
+
+# -----------------------------------------------------------------------------
+# AttachPolicy: scp_revert_attach_policy_action
+# -----------------------------------------------------------------------------
+# The default "none" keeps the rule's event pattern and description at the
+# exact strings of the previous release, so a deployment that does not use
+# the input plans no change on the rule. "report" and "detach" add
+# AttachPolicy to the pattern; only "detach" hands the function the
+# attachments this module manages.
+run "regression_attach_policy_action_none_keeps_the_event_pattern" {
+  command = plan
+
+  variables {
+    enable_scp_revert_detection = true
+    enable_scp_auto_revert      = true
+  }
+
+  assert {
+    condition = aws_cloudwatch_event_rule.scp_revert[0].event_pattern == jsonencode({
+      source      = ["aws.organizations"]
+      detail-type = ["AWS API Call via CloudTrail"]
+      detail = {
+        eventSource = ["organizations.amazonaws.com"]
+        eventName   = ["UpdatePolicy", "DeletePolicy", "DetachPolicy"]
+      }
+    })
+    error_message = "With scp_revert_attach_policy_action at its default the event pattern must stay the exact pattern of the previous release."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_event_rule.scp_revert[0].description == "Detects SCP modifications outside Terraform (UpdatePolicy, DeletePolicy, DetachPolicy)"
+    error_message = "With scp_revert_attach_policy_action at its default the rule description must stay the exact string of the previous release."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.scp_auto_revert[0].environment[0].variables["SCP_REVERT_ATTACH_POLICY_ACTION"] == "none" &&
+      !contains(keys(aws_lambda_function.scp_auto_revert[0].environment[0].variables), "SCP_REVERT_MANAGED_ATTACHMENTS")
+    )
+    error_message = "At the default the function must read action none and carry no managed-attachment list."
+  }
+
+  # The function's policy document stays the one of the previous release:
+  # the three Organizations actions it had, no DetachPolicy.
+  assert {
+    condition = (
+      !strcontains(aws_iam_role_policy.scp_auto_revert_lambda[0].policy, "organizations:DetachPolicy") &&
+      jsondecode(aws_iam_role_policy.scp_auto_revert_lambda[0].policy).Statement[0].Action == ["organizations:UpdatePolicy", "organizations:DescribePolicy", "organizations:AttachPolicy"]
+    )
+    error_message = "At the default the auto-revert policy must keep exactly the three Organizations actions of the previous release."
+  }
+}
+
+run "attach_policy_action_report_reaches_the_rule_and_the_function" {
+  command = plan
+
+  variables {
+    enable_scp_revert_detection     = true
+    enable_scp_auto_revert          = true
+    scp_revert_attach_policy_action = "report"
+  }
+
+  assert {
+    condition     = contains(jsondecode(aws_cloudwatch_event_rule.scp_revert[0].event_pattern).detail.eventName, "AttachPolicy")
+    error_message = "report must add AttachPolicy to the event pattern so the SNS target carries the alert."
+  }
+
+  assert {
+    condition     = strcontains(aws_cloudwatch_event_rule.scp_revert[0].description, "AttachPolicy")
+    error_message = "report must name AttachPolicy in the rule description."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.scp_auto_revert[0].environment[0].variables["SCP_REVERT_ATTACH_POLICY_ACTION"] == "report" &&
+      !contains(keys(aws_lambda_function.scp_auto_revert[0].environment[0].variables), "SCP_REVERT_MANAGED_ATTACHMENTS")
+    )
+    error_message = "report must reach the function and hand it no managed-attachment list."
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.scp_auto_revert_lambda[0].policy, "organizations:DetachPolicy")
+    error_message = "report must not grant the function organizations:DetachPolicy."
+  }
+}
+
+run "attach_policy_action_detach_reaches_the_rule_and_the_function" {
+  command = plan
+
+  variables {
+    enable_scp_revert_detection     = true
+    enable_scp_auto_revert          = true
+    scp_revert_attach_policy_action = "detach"
+  }
+
+  assert {
+    condition     = contains(jsondecode(aws_cloudwatch_event_rule.scp_revert[0].event_pattern).detail.eventName, "AttachPolicy")
+    error_message = "detach must add AttachPolicy to the event pattern."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.scp_auto_revert[0].environment[0].variables["SCP_REVERT_ATTACH_POLICY_ACTION"] == "detach" &&
+      contains(keys(aws_lambda_function.scp_auto_revert[0].environment[0].variables), "SCP_REVERT_MANAGED_ATTACHMENTS")
+    )
+    error_message = "detach must reach the function together with the attachments this module manages."
+  }
+
+  assert {
+    condition     = contains(jsondecode(aws_iam_role_policy.scp_auto_revert_lambda[0].policy).Statement[0].Action, "organizations:DetachPolicy")
+    error_message = "detach must grant the function organizations:DetachPolicy, or every detach ends in the dead-letter queue."
+  }
+}
+
+run "attach_policy_action_invalid_value_rejected" {
+  command = plan
+
+  variables {
+    scp_revert_attach_policy_action = "revert"
+  }
+
+  expect_failures = [var.scp_revert_attach_policy_action]
+}
+
+run "attach_policy_action_detach_requires_the_function" {
+  command = plan
+
+  variables {
+    enable_scp_revert_detection     = true
+    enable_scp_auto_revert          = false
+    scp_revert_attach_policy_action = "detach"
+  }
+
+  expect_failures = [var.scp_revert_attach_policy_action]
+}
+
+# -----------------------------------------------------------------------------
+# account_move_action: log (the default) keeps the rule, the role's policy and
+# the function of the previous release; report and enforce reach the rule,
+# the role and the function's environment; the combinations that would act
+# on nothing or on everything are refused at plan.
+# -----------------------------------------------------------------------------
+
+run "regression_account_move_action_log_keeps_the_previous_release" {
+  command = plan
+
+  variables {
+    enable_account_move_automation = true
+  }
+
+  assert {
+    condition = aws_cloudwatch_event_rule.account_move[0].event_pattern == jsonencode({
+      source      = ["aws.organizations"]
+      detail-type = ["AWS API Call via CloudTrail"]
+      detail = {
+        eventSource = ["organizations.amazonaws.com"]
+        eventName   = ["CreateAccount", "MoveAccount"]
+      }
+    })
+    error_message = "With account_move_action at its default the event pattern must stay the exact pattern of the previous release."
+  }
+
+  assert {
+    condition = aws_iam_role_policy.account_move_orgs[0].policy == jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect   = "Allow"
+        Action   = ["organizations:DescribeAccount", "organizations:ListParents"]
+        Resource = "*"
+      }]
+    })
+    error_message = "With account_move_action at its default the role's policy must stay the exact document of the previous release: the two read actions, no MoveAccount."
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.account_move[0].environment) == 0
+    error_message = "With account_move_action at its default the function must carry no environment block, as in the previous release."
+  }
+}
+
+run "account_move_action_enforce_reaches_the_rule_the_role_and_the_function" {
+  command = plan
+
+  override_resource {
+    target          = aws_organizations_organizational_unit.level_1
+    override_during = plan
+    values = {
+      id = "ou-mock"
+    }
+  }
+
+  override_resource {
+    target          = aws_organizations_policy.quarantine
+    override_during = plan
+    values = {
+      id = "p-quarantine"
+    }
+  }
+
+  variables {
+    organizational_units = [
+      { name = "Workloads" },
+      { name = "Quarantine" },
+    ]
+    enable_quarantine_scp          = true
+    quarantine_ou_name             = "Quarantine"
+    enable_account_move_automation = true
+    account_move_action            = "enforce"
+    declared_account_ous           = { "dev@example.com" = "Workloads" }
+  }
+
+  assert {
+    condition = (
+      contains(jsondecode(aws_cloudwatch_event_rule.account_move[0].event_pattern).detail.eventName, "CreateAccountResult") &&
+      contains(jsondecode(aws_cloudwatch_event_rule.account_move[0].event_pattern)["detail-type"], "AWS Service Event via CloudTrail")
+    )
+    error_message = "enforce must add the CreateAccountResult service event to the rule: the CreateAccount call carries no account ID."
+  }
+
+  assert {
+    condition = (
+      contains(jsondecode(aws_iam_role_policy.account_move_orgs[0].policy).Statement[0].Action, "organizations:MoveAccount") &&
+      contains(jsondecode(aws_iam_role_policy.account_move_orgs[0].policy).Statement[0].Action, "organizations:AttachPolicy") &&
+      !strcontains(aws_iam_role_policy.account_move_orgs[0].policy, "sns:Publish")
+    )
+    error_message = "enforce must grant the function organizations:MoveAccount and AttachPolicy, and nothing of report's publish grant."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.account_move[0].environment[0].variables["ACCOUNT_MOVE_ACTION"] == "enforce" &&
+      aws_lambda_function.account_move[0].environment[0].variables["ACCOUNT_MOVE_DECLARED_OUS"] == jsonencode({ "dev@example.com" = "ou-mock" }) &&
+      aws_lambda_function.account_move[0].environment[0].variables["ACCOUNT_MOVE_QUARANTINE_OU_ID"] == "ou-mock" &&
+      aws_lambda_function.account_move[0].environment[0].variables["ACCOUNT_MOVE_QUARANTINE_SCP_ID"] == "p-quarantine" &&
+      !contains(keys(aws_lambda_function.account_move[0].environment[0].variables), "ACCOUNT_MOVE_ALERT_TOPIC_ARN")
+    )
+    error_message = "enforce must hand the function the action, the declared map by OU ID, the quarantine OU and SCP, and no alert topic."
+  }
+}
+
+run "account_move_action_report_publishes_to_the_alert_topic" {
+  command = plan
+
+  override_resource {
+    target          = aws_sns_topic.scp_revert
+    override_during = plan
+    values = {
+      arn = "arn:aws:sns:us-east-1:123456789012:tlz-scp-revert-detection"
+    }
+  }
+
+  override_resource {
+    target          = aws_kms_key.sns_topics
+    override_during = plan
+    values = {
+      arn = "arn:aws:kms:us-east-1:123456789012:key/mock-sns-key"
+    }
+  }
+
+  variables {
+    organizational_units = [
+      { name = "Quarantine" },
+    ]
+    enable_quarantine_scp          = true
+    quarantine_ou_name             = "Quarantine"
+    enable_scp_revert_detection    = true
+    enable_account_move_automation = true
+    account_move_action            = "report"
+  }
+
+  assert {
+    condition     = contains(jsondecode(aws_cloudwatch_event_rule.account_move[0].event_pattern).detail.eventName, "CreateAccountResult")
+    error_message = "report must add the CreateAccountResult service event to the rule."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.account_move_orgs[0].policy).Statement[0].Action == ["organizations:DescribeAccount", "organizations:ListParents"] &&
+      jsondecode(aws_iam_role_policy.account_move_orgs[0].policy).Statement[1].Action == "sns:Publish" &&
+      jsondecode(aws_iam_role_policy.account_move_orgs[0].policy).Statement[1].Resource == "arn:aws:sns:us-east-1:123456789012:tlz-scp-revert-detection" &&
+      jsondecode(aws_iam_role_policy.account_move_orgs[0].policy).Statement[2].Resource == "arn:aws:kms:us-east-1:123456789012:key/mock-sns-key"
+    )
+    error_message = "report must keep the two read actions, grant sns:Publish on the alert topic and the data-key grant on its key, and nothing else."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.account_move[0].environment[0].variables["ACCOUNT_MOVE_ACTION"] == "report" &&
+      aws_lambda_function.account_move[0].environment[0].variables["ACCOUNT_MOVE_ALERT_TOPIC_ARN"] == "arn:aws:sns:us-east-1:123456789012:tlz-scp-revert-detection"
+    )
+    error_message = "report must hand the function the action and the alert topic."
+  }
+}
+
+run "account_move_action_invalid_value_rejected" {
+  command = plan
+
+  variables {
+    enable_account_move_automation = true
+    account_move_action            = "quarantine"
+  }
+
+  expect_failures = [var.account_move_action]
+}
+
+run "account_move_action_enforce_requires_the_function" {
+  command = plan
+
+  variables {
+    enable_account_move_automation = false
+    account_move_action            = "enforce"
+  }
+
+  expect_failures = [var.account_move_action]
+}
+
+run "account_move_action_enforce_with_an_empty_map_rejected" {
+  command = plan
+
+  variables {
+    organizational_units = [
+      { name = "Quarantine" },
+    ]
+    enable_quarantine_scp          = true
+    quarantine_ou_name             = "Quarantine"
+    enable_account_move_automation = true
+    account_move_action            = "enforce"
+    declared_account_ous           = {}
+  }
+
+  expect_failures = [aws_lambda_function.account_move]
+}
+
+run "account_move_action_enforce_requires_the_quarantine_ou" {
+  command = plan
+
+  variables {
+    organizational_units = [
+      { name = "Workloads" },
+    ]
+    enable_account_move_automation = true
+    account_move_action            = "enforce"
+    declared_account_ous           = { "dev@example.com" = "Workloads" }
+  }
+
+  expect_failures = [aws_lambda_function.account_move]
+}
+
+run "account_move_action_report_requires_the_alert_topic" {
+  command = plan
+
+  variables {
+    organizational_units = [
+      { name = "Quarantine" },
+    ]
+    enable_quarantine_scp          = true
+    quarantine_ou_name             = "Quarantine"
+    enable_scp_revert_detection    = false
+    enable_account_move_automation = true
+    account_move_action            = "report"
+  }
+
+  expect_failures = [aws_lambda_function.account_move]
+}
+
+run "declared_account_ous_must_name_a_declared_ou" {
+  command = plan
+
+  variables {
+    organizational_units = [
+      { name = "Workloads" },
+    ]
+    declared_account_ous = { "dev@example.com" = "Wrokloads" }
+  }
+
+  expect_failures = [var.declared_account_ous]
 }

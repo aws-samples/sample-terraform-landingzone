@@ -57,7 +57,7 @@ variable "guardduty_features" {
 }
 
 variable "guardduty_deployment_targets" {
-  description = "Selective account/OU targets for GuardDuty. Empty = org-wide."
+  description = "Selective account/OU targets for GuardDuty. Empty = org-wide. Effective only with selective_coverage_enabled = true: then GuardDuty is enabled in the listed accounts and in the accounts below the listed OUs and roots only; without the switch the list is reported as having no effect."
   type        = list(string)
   default     = []
 
@@ -75,6 +75,12 @@ variable "guardduty_deployment_targets" {
     condition     = length(distinct(var.guardduty_deployment_targets)) == length(var.guardduty_deployment_targets)
     error_message = "guardduty_deployment_targets must not contain duplicates."
   }
+}
+
+variable "selective_coverage_enabled" {
+  description = "Make guardduty_deployment_targets effective. With a non-empty list the organization configuration stops auto-enabling members (NONE) and one GuardDuty member is created per listed account and per active account below each listed OU or root, so GuardDuty runs only there. false (the default) keeps the org-wide coverage (ALL) whatever the list holds; an empty list keeps ALL as well."
+  type        = bool
+  default     = false
 }
 
 variable "security_hub_standards" {

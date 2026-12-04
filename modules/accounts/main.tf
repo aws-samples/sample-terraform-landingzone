@@ -226,6 +226,34 @@ check "suspended_accounts_named" {
   }
 }
 
+# --- Account State Notice ---
+# The state is read from the account itself, not from the declaration: a
+# PENDING_ACTIVATION account has an unfinished sign-up, a SUSPENDED one is
+# restricted by AWS, PENDING_CLOSURE and CLOSED ones are being or have been
+# closed. None of them can be configured. The plan names them on every run;
+# filter_by_state decides whether they also leave the active_* outputs. A NEW
+# account's state is known after apply, so this list — and, with the filter
+# on, the active_* outputs — are unknown in the plan that creates it.
+
+locals {
+  inactive_account_names = [
+    for acct in aws_organizations_account.this : "${acct.name} (${acct.state})"
+    if acct.state != "ACTIVE"
+  ]
+}
+
+check "inactive_accounts_named" {
+  assert {
+    condition = length(local.inactive_account_names) == 0
+    error_message = join(" ", [
+      "Accounts whose state is not ACTIVE: [${join(", ", local.inactive_account_names)}].",
+      var.filter_by_state ? "filter_by_state is true, so they are left out of active_account_ids and active_account_ou_ids and no downstream stack configures them until they are ACTIVE." : "filter_by_state is false, so they stay in active_account_ids and active_account_ou_ids and every downstream stack still targets them; set filter_by_state = true to leave them out.",
+      "A PENDING_ACTIVATION account becomes ACTIVE once its sign-up is completed; re-run the plan then.",
+      "A SUSPENDED, PENDING_CLOSURE or CLOSED account cannot be reached: remove it from accounts or declare it in an ignored OU.",
+    ])
+  }
+}
+
 # --- Control Tower Enrollment Guidance ---
 # CT enrollment is a separate workflow from account creation.
 # aws_organizations_account creates the account in Organizations.

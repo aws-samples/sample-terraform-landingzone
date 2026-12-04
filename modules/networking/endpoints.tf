@@ -161,6 +161,47 @@ resource "aws_vpc_security_group_ingress_rule" "interface_endpoint_https" {
   description       = "HTTPS from VPC CIDR"
 }
 
+# Ranges outside the module that reach the default endpoint security group:
+# "vpc_name.cidr" → one HTTPS rule each. A range this group already admits —
+# the VPC's own configured CIDR (interface_endpoint_https) or the configured
+# CIDR of a VPC the consumer rules below admit — is skipped: two rules with
+# the same group, range, port and protocol are one rule to AWS, and the
+# second one fails to apply (InvalidPermission.Duplicate).
+resource "aws_vpc_security_group_ingress_rule" "interface_endpoint_allowed" {
+  for_each = merge([
+    for vpc in var.vpcs : {
+      for cidr in vpc.interface_endpoint_allowed_cidrs : "${vpc.name}.${cidr}" => {
+        vpc_name = vpc.name
+        cidr     = cidr
+      }
+      if cidr != vpc.cidr && !contains(lookup(local.central_endpoint_consumer_cidrs, vpc.name, []), cidr)
+    }
+  ]...)
+
+  security_group_id = aws_security_group.interface_endpoint[each.value.vpc_name].id
+  cidr_ipv4         = each.value.cidr
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+  description       = "HTTPS from allowed CIDR"
+}
+
+# A VPC that consumes the central endpoints resolves them to an endpoint in
+# another VPC and sends over the Transit Gateway; the default endpoint group of
+# that VPC admits the VPC's own CIDR only. One rule per hosting VPC and
+# consuming VPC opens it ("hosting_vpc.consumer_vpc"). A central endpoint on
+# its own security_group is left to that group.
+resource "aws_vpc_security_group_ingress_rule" "interface_endpoint_consumer" {
+  for_each = local.central_endpoint_consumer_rule_map
+
+  security_group_id = aws_security_group.interface_endpoint[each.value.vpc_name].id
+  cidr_ipv4         = aws_vpc.this[each.value.consumer_vpc_name].cidr_block
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+  description       = "HTTPS from VPC ${each.value.consumer_vpc_name} (central endpoints)"
+}
+
 # Interface endpoints — attach to subnets with security group
 resource "aws_vpc_endpoint" "interface" {
   for_each = local.interface_endpoint_map
@@ -228,6 +269,95 @@ locals {
       if vpc.use_central_endpoints && vpc.name != ep.vpc_name
     }
   ]...)
+
+  # VPCs whose central endpoints sit on the module's default endpoint security
+  # group — the group the consumer rules open.
+  central_endpoint_default_group_vpcs = toset([
+    for key, ep in local.central_endpoint_map : ep.vpc_name
+    if ep.security_group == ""
+  ])
+
+  # "hosting_vpc.consumer_vpc" → the consumer VPC whose CIDR that group admits.
+  central_endpoint_consumer_rule_map = merge([
+    for hosting_vpc in local.central_endpoint_default_group_vpcs : {
+      for vpc in var.vpcs : "${hosting_vpc}.${vpc.name}" => {
+        vpc_name          = hosting_vpc
+        consumer_vpc_name = vpc.name
+      }
+      if vpc.use_central_endpoints && vpc.name != hosting_vpc
+    }
+  ]...)
+
+  # hosting_vpc → the configured CIDRs of the consumer VPCs its rules admit.
+  # An IPAM-fed consumer (cidr = "") receives its range at apply and is not
+  # listed; such a range must not appear in interface_endpoint_allowed_cidrs
+  # of the hosting VPC either (see README, VPC endpoint options).
+  central_endpoint_consumer_cidrs = {
+    for hosting_vpc in local.central_endpoint_default_group_vpcs : hosting_vpc => [
+      for vpc in var.vpcs : vpc.cidr
+      if vpc.use_central_endpoints && vpc.name != hosting_vpc && vpc.cidr != ""
+    ]
+  }
+
+  # Private DNS names of interface endpoint services that follow neither
+  # <service>.<region>.<suffix> nor the reversal of a dotted service label
+  # (ecr.dkr → dkr.ecr.<region>.<suffix>). Used only with
+  # var.endpoint_zone_name_map_enabled; hosted_zone_name overrides them all.
+  central_endpoint_zone_name_overrides = {
+    "appstream.api"             = "appstream2.${local.region}.${local.dns_suffix}"
+    "codeartifact.api"          = "codeartifact.${local.region}.${local.dns_suffix}"
+    "codeartifact.repositories" = "d.codeartifact.${local.region}.${local.dns_suffix}"
+    "deviceadvisor.iot"         = "deviceadvisor.iot.${local.region}.${local.dns_suffix}"
+    "ecs-agent"                 = "ecs-a.${local.region}.${local.dns_suffix}"
+    "ecs-telemetry"             = "ecs-t.${local.region}.${local.dns_suffix}"
+    "eks-auth"                  = "eks-auth.${local.region}.api.aws"
+    "notebook"                  = "notebook.${local.region}.sagemaker.aws"
+    "pinpoint-sms-voice-v2"     = "sms-voice.${local.region}.${local.dns_suffix}"
+    "rum-dataplane"             = "dataplane.rum.${local.region}.${local.dns_suffix}"
+    "s3-global.accesspoint"     = "accesspoint.s3-global.${local.dns_suffix}"
+    "studio"                    = "studio.${local.region}.sagemaker.aws"
+  }
+
+  # Services whose clients address a host under the service name
+  # (<repository>.dkr.ecr..., <api-id>.execute-api..., <bucket>.s3...): their
+  # zone needs a *. alias beside the apex.
+  central_endpoint_wildcard_services = toset([
+    "appsync-api",
+    "bedrock-agentcore.gateway",
+    "codeartifact.repositories",
+    "deviceadvisor.iot",
+    "ecr.dkr",
+    "ecr-fips.dkr",
+    "execute-api",
+    "grafana-workspace",
+    "lorawan.cups",
+    "lorawan.lns",
+    "notebook",
+    "s3",
+    "s3-global.accesspoint",
+    "studio",
+    "transfer.server",
+  ])
+
+  # Zone name per central endpoint: the explicit hosted_zone_name, else the
+  # service's private DNS name when the map is on, else <service>.<region>.<suffix>.
+  central_endpoint_zone_name = {
+    for key, ep in local.central_endpoint_map : key => (
+      ep.hosted_zone_name != null ? ep.hosted_zone_name :
+      !var.endpoint_zone_name_map_enabled ? "${ep.service}.${local.region}.${local.dns_suffix}" :
+      lookup(
+        local.central_endpoint_zone_name_overrides,
+        ep.service,
+        "${join(".", reverse(split(".", ep.service)))}.${local.region}.${local.dns_suffix}"
+      )
+    )
+  }
+
+  # Central endpoints that get the *. alias: wildcard services, map on.
+  central_endpoint_wildcard_map = {
+    for key, ep in local.central_endpoint_map : key => ep
+    if var.endpoint_zone_name_map_enabled && contains(local.central_endpoint_wildcard_services, ep.service)
+  }
 }
 
 # The zone carries the service's private DNS name (or the explicit
@@ -238,7 +368,7 @@ locals {
 resource "aws_route53_zone" "central_endpoint" {
   for_each = local.central_endpoint_map
 
-  name = each.value.hosted_zone_name != null ? each.value.hosted_zone_name : "${each.value.service}.${local.region}.${local.dns_suffix}"
+  name = local.central_endpoint_zone_name[each.key]
 
   vpc {
     vpc_id = aws_vpc.this[each.value.vpc_name].id
@@ -256,6 +386,23 @@ resource "aws_route53_record" "central_endpoint" {
 
   zone_id = aws_route53_zone.central_endpoint[each.key].zone_id
   name    = aws_route53_zone.central_endpoint[each.key].name
+  type    = "A"
+
+  alias {
+    name                   = aws_vpc_endpoint.interface[each.key].dns_entry[0].dns_name
+    zone_id                = aws_vpc_endpoint.interface[each.key].dns_entry[0].hosted_zone_id
+    evaluate_target_health = true
+  }
+}
+
+# The *. alias for the services whose clients address a host under the service
+# name; without it those names resolve past the central endpoint. Same target
+# as the apex.
+resource "aws_route53_record" "central_endpoint_wildcard" {
+  for_each = local.central_endpoint_wildcard_map
+
+  zone_id = aws_route53_zone.central_endpoint[each.key].zone_id
+  name    = "*.${aws_route53_zone.central_endpoint[each.key].name}"
   type    = "A"
 
   alias {

@@ -7,6 +7,8 @@
 #   - an account none of the entries targets gets nothing
 #   - account name and account ID select an account like an OU name
 #   - a role naming a policy that is not deployed to the account is refused
+#   - the AWS Config service-linked role is created only when
+#     create_config_service_linked_role is true, with the partition's suffix
 
 mock_provider "aws" {
   override_resource {
@@ -185,4 +187,48 @@ run "policy_not_deployed_to_the_account_refused" {
   expect_failures = [
     aws_iam_role.this,
   ]
+}
+
+# The AWS Config recorders reference AWSServiceRoleForConfig in every account;
+# the module creates it only when asked, so a deployment that leaves the
+# toggle at its default plans no change.
+run "config_service_linked_role_absent_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_iam_service_linked_role.config) == 0
+    error_message = "No service-linked role may be planned while create_config_service_linked_role keeps its default of false."
+  }
+}
+
+run "config_service_linked_role_created_when_enabled" {
+  command = plan
+
+  variables {
+    create_config_service_linked_role = true
+  }
+
+  assert {
+    condition     = length(aws_iam_service_linked_role.config) == 1
+    error_message = "create_config_service_linked_role = true must plan exactly one service-linked role."
+  }
+
+  assert {
+    condition     = aws_iam_service_linked_role.config[0].aws_service_name == "config.amazonaws.com"
+    error_message = "The service-linked role must be the one of AWS Config, with the aws partition's DNS suffix."
+  }
+}
+
+run "config_service_linked_role_follows_the_partition" {
+  command = plan
+
+  variables {
+    create_config_service_linked_role = true
+    partition                         = "aws-eusc"
+  }
+
+  assert {
+    condition     = aws_iam_service_linked_role.config[0].aws_service_name == "config.amazonaws.eu"
+    error_message = "Outside the aws partition the service name must carry that partition's DNS suffix."
+  }
 }

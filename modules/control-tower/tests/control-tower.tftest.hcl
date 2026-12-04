@@ -781,3 +781,259 @@ run "control_names_and_trust_policies_follow_the_partition" {
     error_message = "The Config aggregator trust policy must carry the partition's DNS suffix."
   }
 }
+
+# -----------------------------------------------------------------------------
+# Scenario: OU registration with the AWSControlTowerBaseline — default, reach
+# and rejection
+#
+# Registering an OU with Control Tower enables the AWSControlTowerBaseline on
+# it (aws_controltower_baseline). The module does so for every entry of
+# auto_enroll_ous only when register_ous_with_baseline is on; off, the list
+# stays a manual step and the check block names the toggle.
+# -----------------------------------------------------------------------------
+
+# Default: the toggle is off, so OUs listed for registration create no
+# baseline and the check block reports them as a manual step.
+run "regression_ou_registration_off_by_default" {
+  command = plan
+
+  variables {
+    auto_enroll_ous = ["Workloads"]
+    ou_name_to_arn = {
+      Workloads = "arn:aws:organizations::111111111111:ou/o-abc123/ou-aaaa-11111111"
+    }
+  }
+
+  expect_failures = [check.ct_ou_auto_enrollment_guidance]
+
+  assert {
+    condition     = length(aws_controltower_baseline.ou) == 0
+    error_message = "No OU baseline must be planned while register_ous_with_baseline is off."
+  }
+}
+
+# Reach: one baseline per listed OU, the OU ARN resolved through
+# ou_name_to_arn, the baseline identifier built from partition and region, the
+# enabled Identity Center baseline passed as the one parameter. The check block
+# stays silent, so the run has no expected failure.
+run "ou_registration_enables_one_baseline_per_ou" {
+  command = plan
+
+  override_data {
+    target = data.aws_region.current
+    values = {
+      region = "eu-central-1"
+    }
+  }
+
+  variables {
+    register_ous_with_baseline           = true
+    auto_enroll_ous                      = ["Workloads", "Sandbox"]
+    identity_center_enabled_baseline_arn = "arn:aws:controltower:eu-central-1:111111111111:enabledbaseline/XAHXS7P6C4I453EZC"
+    ou_name_to_arn = {
+      Workloads = "arn:aws:organizations::111111111111:ou/o-abc123/ou-aaaa-11111111"
+      Sandbox   = "arn:aws:organizations::111111111111:ou/o-abc123/ou-bbbb-22222222"
+    }
+  }
+
+  assert {
+    condition     = length(aws_controltower_baseline.ou) == 2
+    error_message = "Every OU of auto_enroll_ous must get one baseline."
+  }
+
+  assert {
+    condition     = aws_controltower_baseline.ou["Workloads"].target_identifier == "arn:aws:organizations::111111111111:ou/o-abc123/ou-aaaa-11111111"
+    error_message = "The baseline target must be the OU ARN resolved through ou_name_to_arn."
+  }
+
+  assert {
+    condition     = aws_controltower_baseline.ou["Workloads"].baseline_identifier == "arn:aws:controltower:eu-central-1::baseline/17BSJV3IGJ2QSGA2"
+    error_message = "The baseline identifier must be the AWSControlTowerBaseline ARN of the current partition and region."
+  }
+
+  assert {
+    condition     = aws_controltower_baseline.ou["Workloads"].baseline_version == "5.0"
+    error_message = "The baseline version must default to 5.0, the version compatible with landing zone 4.0."
+  }
+
+  assert {
+    condition     = length(aws_controltower_baseline.ou["Sandbox"].parameters) == 1
+    error_message = "With IAM Identity Center enabled the baseline must carry exactly one parameter."
+  }
+
+  assert {
+    condition = anytrue([
+      for p in aws_controltower_baseline.ou["Sandbox"].parameters :
+      p.key == "IdentityCenterEnabledBaselineArn" && p.value == "arn:aws:controltower:eu-central-1:111111111111:enabledbaseline/XAHXS7P6C4I453EZC"
+    ])
+    error_message = "The enabled Identity Center baseline must reach the IdentityCenterEnabledBaselineArn parameter."
+  }
+}
+
+# A landing zone without IAM Identity Center registers its OUs without the
+# parameter.
+run "ou_registration_without_identity_center_passes_no_parameter" {
+  command = plan
+
+  variables {
+    register_ous_with_baseline = true
+    enable_identity_center     = false
+    auto_enroll_ous            = ["Workloads"]
+    ou_name_to_arn = {
+      Workloads = "arn:aws:organizations::111111111111:ou/o-abc123/ou-aaaa-11111111"
+    }
+  }
+
+  assert {
+    condition     = length(aws_controltower_baseline.ou["Workloads"].parameters) == 0
+    error_message = "Without IAM Identity Center the baseline must carry no parameter."
+  }
+}
+
+# With IAM Identity Center enabled, EnableBaseline needs the ARN of the enabled
+# Identity Center baseline; a missing ARN is rejected at plan time instead of
+# failing during apply.
+run "ou_registration_with_identity_center_requires_the_enabled_baseline_arn" {
+  command = plan
+
+  variables {
+    register_ous_with_baseline = true
+    auto_enroll_ous            = ["Workloads"]
+    ou_name_to_arn = {
+      Workloads = "arn:aws:organizations::111111111111:ou/o-abc123/ou-aaaa-11111111"
+    }
+  }
+
+  expect_failures = [var.identity_center_enabled_baseline_arn]
+}
+
+# The baseline target is an OU ARN, so every listed OU must resolve.
+run "ou_registration_unresolvable_ou_rejected" {
+  command = plan
+
+  variables {
+    register_ous_with_baseline = true
+    enable_identity_center     = false
+    auto_enroll_ous            = ["Wrokloads"]
+    ou_name_to_arn = {
+      Workloads = "arn:aws:organizations::111111111111:ou/o-abc123/ou-aaaa-11111111"
+    }
+  }
+
+  expect_failures = [var.register_ous_with_baseline]
+}
+
+run "invalid_identity_center_enabled_baseline_arn_rejected" {
+  command = plan
+
+  variables {
+    identity_center_enabled_baseline_arn = "XAHXS7P6C4I453EZC"
+  }
+
+  expect_failures = [var.identity_center_enabled_baseline_arn]
+}
+
+run "invalid_ou_baseline_version_rejected" {
+  command = plan
+
+  variables {
+    ou_baseline_version = "v5"
+  }
+
+  expect_failures = [var.ou_baseline_version]
+}
+
+# -----------------------------------------------------------------------------
+# Scenario: Centralized logging with a customer-managed key — default and reach
+# -----------------------------------------------------------------------------
+# The landing zone manifest takes an optional kmsKeyArn in
+# centralizedLogging.configurations. Without the input the module writes the
+# document it has always written; with it the key ARN is the one field added.
+# -----------------------------------------------------------------------------
+
+# Default: the manifest carries no key and is, field for field, the document
+# an existing landing zone was created with.
+run "regression_manifest_without_logging_key_is_unchanged" {
+  command = plan
+
+  assert {
+    condition     = !can(jsondecode(aws_controltower_landing_zone.this.manifest_json).centralizedLogging.configurations.kmsKeyArn)
+    error_message = "Without centralized_logging_kms_key_arn the manifest must carry no centralizedLogging.configurations.kmsKeyArn."
+  }
+
+  assert {
+    condition = aws_controltower_landing_zone.this.manifest_json == jsonencode({
+      governedRegions = ["eu-central-1"]
+      centralizedLogging = {
+        accountId = "333333333333"
+        configurations = {
+          loggingBucket       = { retentionDays = 365 }
+          accessLoggingBucket = { retentionDays = 365 }
+        }
+        enabled = true
+      }
+      securityRoles    = { accountId = "222222222222", enabled = true }
+      accessManagement = { enabled = true }
+      config           = { accountId = "222222222222", enabled = true }
+      backup           = { enabled = false }
+    })
+    error_message = "With the default inputs the manifest must stay the exact document the module has always written."
+  }
+}
+
+# Reach: the key ARN lands in centralizedLogging.configurations and nothing
+# else in the manifest moves.
+run "logging_key_reaches_the_manifest" {
+  command = plan
+
+  variables {
+    centralized_logging_kms_key_arn = "arn:aws:kms:eu-central-1:111111111111:key/00000000-1111-2222-3333-444444444444"
+  }
+
+  assert {
+    condition     = jsondecode(aws_controltower_landing_zone.this.manifest_json).centralizedLogging.configurations.kmsKeyArn == "arn:aws:kms:eu-central-1:111111111111:key/00000000-1111-2222-3333-444444444444"
+    error_message = "centralized_logging_kms_key_arn must reach centralizedLogging.configurations.kmsKeyArn."
+  }
+
+  assert {
+    condition = aws_controltower_landing_zone.this.manifest_json == jsonencode({
+      governedRegions = ["eu-central-1"]
+      centralizedLogging = {
+        accountId = "333333333333"
+        configurations = {
+          loggingBucket       = { retentionDays = 365 }
+          accessLoggingBucket = { retentionDays = 365 }
+          kmsKeyArn           = "arn:aws:kms:eu-central-1:111111111111:key/00000000-1111-2222-3333-444444444444"
+        }
+        enabled = true
+      }
+      securityRoles    = { accountId = "222222222222", enabled = true }
+      accessManagement = { enabled = true }
+      config           = { accountId = "222222222222", enabled = true }
+      backup           = { enabled = false }
+    })
+    error_message = "The key ARN must be the only field the input adds to the manifest."
+  }
+}
+
+# Control Tower takes a key ARN, not a key id and not an alias ARN; both are
+# rejected in the plan instead of by the landing zone pre-check.
+run "logging_key_alias_arn_rejected" {
+  command = plan
+
+  variables {
+    centralized_logging_kms_key_arn = "arn:aws:kms:eu-central-1:111111111111:alias/central-logs"
+  }
+
+  expect_failures = [var.centralized_logging_kms_key_arn]
+}
+
+run "logging_key_bare_id_rejected" {
+  command = plan
+
+  variables {
+    centralized_logging_kms_key_arn = "00000000-1111-2222-3333-444444444444"
+  }
+
+  expect_failures = [var.centralized_logging_kms_key_arn]
+}

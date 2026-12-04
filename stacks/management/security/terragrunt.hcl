@@ -262,11 +262,30 @@ inputs = {
   fms_policies                             = local.compliance.locals.fms_policies
   s3_public_access_block_excluded_accounts = local.compliance.locals.s3_public_access_block_excluded_accounts
   resource_policy_enforcement_lambda_arn   = local.compliance.locals.resource_policy_enforcement_lambda_arn
+  # Which function backs the resource policy enforcement rules: external (the
+  # module default) uses the ARN above and the rules exist only while it is
+  # set; shipped packages the module's own detection-only evaluator and needs
+  # the ARN empty. The retention is that of the shipped evaluator's own log
+  # group and matters only with shipped.
+  resource_policy_enforcement_evaluator        = try(local.common.locals.resource_policy_enforcement_evaluator, "external")
+  resource_policy_evaluator_log_retention_days = try(local.common.locals.resource_policy_evaluator_log_retention_days, 365)
 
   # Firewall Manager administrator acknowledgement. Deliberately not a loader
   # merge: it attests a fact about this installation (the out-of-band
   # AssociateAdminAccount was done), which no compliance framework may assert.
   fms_admin_account_registered = try(local.common.locals.fms_admin_account_registered, false)
+
+  # Account-level defaults of this region (IMDSv2 as the instance default, AMI
+  # public sharing block, VPC Block Public Access). The fallback is the module
+  # default with every switch off, so the entry creates nothing on its own.
+  account_defaults = try(local.common.locals.account_defaults, {
+    imdsv2_required         = false
+    ami_block_public_access = false
+    vpc_block_public_access = {
+      enabled = false
+      mode    = "block-bidirectional"
+    }
+  })
 }
 
 # Resource adoption: declarative import blocks rendered from the adoption

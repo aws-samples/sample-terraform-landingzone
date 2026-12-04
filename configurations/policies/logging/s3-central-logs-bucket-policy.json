@@ -173,10 +173,10 @@
       "Resource": "${bucket_arn}",
       "Condition": {
         "StringEquals": {
-          "aws:SourceAccount": "${account_id}"
+          "aws:SourceOrgID": "${organization_id}"
         },
         "ArnLike": {
-          "aws:SourceArn": "${arn_prefix}:logs:${region}:${account_id}:*"
+          "aws:SourceArn": "${arn_prefix}:logs:${region}:*:*"
         }
       }
     },
@@ -188,16 +188,16 @@
       },
       "Action": "s3:PutObject",
       "Resource": [
-        "${bucket_arn}/*AWSLogs/${account_id}/*",
-        "${bucket_arn}/*AWSLogs/aws-account-id=${account_id}/*"
+        "${bucket_arn}/*AWSLogs/*",
+        "${bucket_arn}/*AWSLogs/aws-account-id=*/*"
       ],
       "Condition": {
         "StringEquals": {
           "s3:x-amz-acl": "bucket-owner-full-control",
-          "aws:SourceAccount": "${account_id}"
+          "aws:SourceOrgID": "${organization_id}"
         },
         "ArnLike": {
-          "aws:SourceArn": "${arn_prefix}:logs:${region}:${account_id}:*"
+          "aws:SourceArn": "${arn_prefix}:logs:${region}:*:*"
         }
       }
     },

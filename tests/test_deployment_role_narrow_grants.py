@@ -86,6 +86,10 @@ NEEDS = {
                                               "guardduty:GetMalwareProtectionPlan",
                                               "guardduty:UpdateMalwareProtectionPlan",
                                               "guardduty:DeleteMalwareProtectionPlan"] + _GD_TAGS,
+    # modules/security-org-config/main.tf: the members of selective coverage;
+    # the provider disassociates when invite flips to false, deletes outright.
+    "aws_guardduty_member": ["guardduty:CreateMembers", "guardduty:GetMembers",
+                             "guardduty:DisassociateMembers", "guardduty:DeleteMembers"],
     # modules/security/securityhub.tf, modules/security-org-config/main.tf
     "aws_securityhub_account": ["securityhub:EnableSecurityHub", "securityhub:DescribeHub",
                                 "securityhub:UpdateSecurityHubConfiguration", "securityhub:DisableSecurityHub"],

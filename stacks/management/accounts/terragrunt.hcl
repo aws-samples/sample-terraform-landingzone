@@ -90,6 +90,14 @@ inputs = {
   enable_control_tower_enrollment = try(local.common.locals.enable_control_tower_enrollment, false)
   enable_account_warming          = try(local.common.locals.enable_account_warming, false)
 
+  # Account state filter and the contacts written into every created account.
+  # The fallbacks are the module defaults, so a deployment without the keys
+  # plans no change. The two contact keys need trusted access for AWS Account
+  # Management, which stacks/management/organization adds while one is set.
+  filter_by_state    = try(local.common.locals.filter_by_state, false)
+  alternate_contacts = try(local.common.locals.alternate_contacts, {})
+  primary_contact    = try(local.common.locals.primary_contact, null)
+
   # Identity Center permission sets and assignments. The module implements the
   # whole feature (modules/accounts/sso.tf); these two collections are the only
   # input path to aws_ssoadmin_permission_set.ic and

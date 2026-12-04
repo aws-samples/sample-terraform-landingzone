@@ -13,6 +13,21 @@
 # aws_ssm_parameter.account_id_deployment).
 
 mock_provider "aws" {
+  # The account state is read from the account resource, and the check
+  # inactive_accounts_named reads it on every plan. A real plan that creates an
+  # account defers the check to apply; a plan-only run here needs it decided,
+  # so every mocked account is ACTIVE at plan time unless a run block overrides
+  # a single instance.
+  mock_resource "aws_organizations_account" {
+    override_during = plan
+    defaults = {
+      # Generated at plan time with the state, so it must pass the provider's
+      # 12-digit check where it is used as an assignment target.
+      id    = "111111111111"
+      state = "ACTIVE"
+    }
+  }
+
   override_data {
     target = data.aws_partition.current
     values = {
@@ -124,6 +139,16 @@ run "all_toggles_off_no_resources" {
   assert {
     condition     = length(aws_iam_account_alias.management) == 0
     error_message = "No account alias must be created while management_account_alias is empty."
+  }
+
+  assert {
+    condition     = length(aws_account_alternate_contact.this) == 0
+    error_message = "No alternate contact must be planned while alternate_contacts is empty."
+  }
+
+  assert {
+    condition     = length(aws_account_primary_contact.this) == 0
+    error_message = "No primary contact must be planned while primary_contact is null."
   }
 
   assert {
@@ -1303,6 +1328,149 @@ run "suspended_account_missing_from_active_outputs" {
 }
 
 # -----------------------------------------------------------------------------
+# Account state filter: an account whose state is not ACTIVE (a closed account
+# reports SUSPENDED, a freshly created one PENDING_ACTIVATION) is named by its
+# own check on every plan. With filter_by_state = true it leaves the active
+# pendants; with the toggle off (the default) the pendants stay identical to
+# the raw outputs (zero-diff). The state is read from the resource, so it is
+# pinned per instance at plan time here.
+# -----------------------------------------------------------------------------
+run "inactive_account_missing_from_active_outputs_with_state_filter" {
+  command = plan
+
+  variables {
+    filter_by_state = true
+    accounts = [
+      {
+        name                     = "Workload-E"
+        email                    = "workload-e@example.com"
+        organizational_unit_name = "Workloads"
+      },
+      {
+        name                     = "Closed-1"
+        email                    = "closed-1@example.com"
+        organizational_unit_name = "Workloads"
+      },
+    ]
+  }
+
+  override_resource {
+    target          = aws_organizations_account.this["workload-e@example.com"]
+    override_during = plan
+    values = {
+      state = "ACTIVE"
+    }
+  }
+
+  override_resource {
+    target          = aws_organizations_account.this["closed-1@example.com"]
+    override_during = plan
+    values = {
+      state = "SUSPENDED"
+    }
+  }
+
+  # Naming the non-ACTIVE accounts on every plan is the DESIGNED behaviour.
+  expect_failures = [check.inactive_accounts_named]
+
+  # The check's own list, read directly: no output carries it, so a deployment
+  # that does not use the filter plans no output change either.
+  assert {
+    condition     = local.inactive_account_names == ["Closed-1 (SUSPENDED)"]
+    error_message = "inactive_account_names must list exactly the account whose state is not ACTIVE, with its state."
+  }
+
+  assert {
+    condition     = !contains(keys(output.active_account_ids), "Closed-1")
+    error_message = "A non-ACTIVE account must be excluded from active_account_ids while filter_by_state is true."
+  }
+
+  assert {
+    condition     = contains(keys(output.active_account_ids), "Workload-E")
+    error_message = "An ACTIVE account must stay in active_account_ids."
+  }
+
+  assert {
+    condition     = !contains(keys(output.active_account_ou_ids), "Closed-1")
+    error_message = "A non-ACTIVE account must be excluded from active_account_ou_ids while filter_by_state is true."
+  }
+
+  assert {
+    condition     = contains(keys(output.active_account_ou_ids), "Workload-E")
+    error_message = "An ACTIVE account must stay in active_account_ou_ids."
+  }
+
+  # The raw outputs stay complete — the declaration still manages the account.
+  assert {
+    condition     = contains(keys(output.account_ids), "Closed-1")
+    error_message = "The raw account_ids output must keep listing non-ACTIVE accounts."
+  }
+
+  assert {
+    condition     = length(aws_organizations_account.this) == 2
+    error_message = "Both accounts must be managed — the state filter excludes an account from configuration, not from the declaration."
+  }
+}
+
+run "inactive_account_stays_deployment_target_without_state_filter" {
+  command = plan
+
+  variables {
+    accounts = [
+      {
+        name                     = "Workload-E"
+        email                    = "workload-e@example.com"
+        organizational_unit_name = "Workloads"
+      },
+      {
+        name                     = "Closed-1"
+        email                    = "closed-1@example.com"
+        organizational_unit_name = "Workloads"
+      },
+    ]
+  }
+
+  override_resource {
+    target          = aws_organizations_account.this["workload-e@example.com"]
+    override_during = plan
+    values = {
+      state = "ACTIVE"
+    }
+  }
+
+  override_resource {
+    target          = aws_organizations_account.this["closed-1@example.com"]
+    override_during = plan
+    values = {
+      state = "SUSPENDED"
+    }
+  }
+
+  # The check names the account whether or not the filter is on.
+  expect_failures = [check.inactive_accounts_named]
+
+  assert {
+    condition     = local.inactive_account_names == ["Closed-1 (SUSPENDED)"]
+    error_message = "inactive_account_names must list the non-ACTIVE account while filter_by_state is false."
+  }
+
+  assert {
+    condition     = sort(keys(output.active_account_ids)) == sort(keys(output.account_ids))
+    error_message = "active_account_ids must equal account_ids while filter_by_state is false."
+  }
+
+  assert {
+    condition     = contains(keys(output.active_account_ids), "Closed-1")
+    error_message = "A non-ACTIVE account must stay in active_account_ids while filter_by_state is false."
+  }
+
+  assert {
+    condition     = contains(keys(output.active_account_ou_ids), "Closed-1")
+    error_message = "A non-ACTIVE account must stay in active_account_ou_ids while filter_by_state is false."
+  }
+}
+
+# -----------------------------------------------------------------------------
 # Ineffective warm flags: warm = true with enable_account_warming =
 # false is named by its own check — and the active pendants stay identical to
 # the raw outputs (zero-diff).
@@ -1801,4 +1969,358 @@ run "quarantine_check_accepts_exempt_roles" {
 
   # Only the naming check fires: both roles match the exempt patterns.
   expect_failures = [check.quarantined_accounts_named]
+}
+
+# -----------------------------------------------------------------------------
+# Account contacts (contacts.tf)
+# -----------------------------------------------------------------------------
+# The management account writes the alternate and primary contacts of every
+# member account it creates. Both inputs default to empty, so a configuration
+# that does not name them plans no contact resource.
+
+run "contacts_empty_plan_nothing" {
+  command = plan
+
+  variables {
+    accounts = [
+      {
+        name                     = "Workload-A"
+        email                    = "workload-a@example.com"
+        organizational_unit_name = "Workloads"
+      },
+      {
+        name                     = "Workload-B"
+        email                    = "workload-b@example.com"
+        organizational_unit_name = "Sandbox"
+      },
+    ]
+  }
+
+  assert {
+    condition     = length(aws_organizations_account.this) == 2
+    error_message = "Both accounts must be created."
+  }
+
+  assert {
+    condition     = length(aws_account_alternate_contact.this) == 0
+    error_message = "No alternate contact must be planned while alternate_contacts is empty."
+  }
+
+  assert {
+    condition     = length(aws_account_primary_contact.this) == 0
+    error_message = "No primary contact must be planned while primary_contact is null."
+  }
+}
+
+# One alternate contact of every type, written into every declared account:
+# two accounts x three types = six resources, each addressed by the account
+# ID the management account passes to the Account Management API.
+run "alternate_contacts_reach_every_account" {
+  command = plan
+
+  variables {
+    accounts = [
+      {
+        name                     = "Workload-A"
+        email                    = "workload-a@example.com"
+        organizational_unit_name = "Workloads"
+      },
+      {
+        name                     = "Workload-B"
+        email                    = "workload-b@example.com"
+        organizational_unit_name = "Sandbox"
+      },
+    ]
+    alternate_contacts = {
+      BILLING = {
+        name          = "Finance Team"
+        title         = "Finance"
+        email_address = "aws-billing@example.com"
+        phone_number  = "+49 30 1234560"
+      }
+      OPERATIONS = {
+        name          = "Platform Team"
+        title         = "Operations"
+        email_address = "aws-ops@example.com"
+        phone_number  = "+49 30 1234561"
+      }
+      SECURITY = {
+        name          = "Security Team"
+        title         = "Security"
+        email_address = "aws-security@example.com"
+        phone_number  = "+49 30 1234562"
+      }
+    }
+  }
+
+  assert {
+    condition     = length(aws_account_alternate_contact.this) == 6
+    error_message = "Every declared account must receive every declared alternate contact type (2 accounts x 3 types)."
+  }
+
+  assert {
+    condition     = length(aws_account_primary_contact.this) == 0
+    error_message = "No primary contact must be planned while primary_contact is null."
+  }
+
+  assert {
+    condition     = aws_account_alternate_contact.this["workload-a@example.com/BILLING"].alternate_contact_type == "BILLING"
+    error_message = "The BILLING entry must reach alternate_contact_type."
+  }
+
+  assert {
+    condition     = aws_account_alternate_contact.this["workload-a@example.com/OPERATIONS"].alternate_contact_type == "OPERATIONS"
+    error_message = "The OPERATIONS entry must reach alternate_contact_type."
+  }
+
+  assert {
+    condition     = aws_account_alternate_contact.this["workload-b@example.com/SECURITY"].alternate_contact_type == "SECURITY"
+    error_message = "The SECURITY entry must reach alternate_contact_type."
+  }
+
+  assert {
+    condition     = aws_account_alternate_contact.this["workload-b@example.com/SECURITY"].account_id == aws_organizations_account.this["workload-b@example.com"].id
+    error_message = "Each alternate contact must address the member account by its ID; without account_id the call would change the management account's own contact."
+  }
+
+  assert {
+    condition = (
+      aws_account_alternate_contact.this["workload-a@example.com/BILLING"].name == "Finance Team"
+      && aws_account_alternate_contact.this["workload-a@example.com/BILLING"].title == "Finance"
+      && aws_account_alternate_contact.this["workload-a@example.com/BILLING"].email_address == "aws-billing@example.com"
+      && aws_account_alternate_contact.this["workload-a@example.com/BILLING"].phone_number == "+49 30 1234560"
+    )
+    error_message = "Name, title, email address and phone number of the BILLING contact must reach the resource unchanged."
+  }
+}
+
+run "primary_contact_reaches_every_account" {
+  command = plan
+
+  variables {
+    accounts = [
+      {
+        name                     = "Workload-A"
+        email                    = "workload-a@example.com"
+        organizational_unit_name = "Workloads"
+      },
+      {
+        name                     = "Workload-B"
+        email                    = "workload-b@example.com"
+        organizational_unit_name = "Sandbox"
+      },
+    ]
+    primary_contact = {
+      full_name       = "Example Corp Cloud Platform"
+      company_name    = "Example Corp"
+      phone_number    = "+49 30 1234567"
+      address_line_1  = "Example Street 1"
+      city            = "Berlin"
+      state_or_region = "Berlin"
+      postal_code     = "10115"
+      country_code    = "DE"
+    }
+  }
+
+  assert {
+    condition     = length(aws_account_primary_contact.this) == 2
+    error_message = "Every declared account must receive the primary contact."
+  }
+
+  assert {
+    condition     = length(aws_account_alternate_contact.this) == 0
+    error_message = "No alternate contact must be planned while alternate_contacts is empty."
+  }
+
+  assert {
+    condition     = aws_account_primary_contact.this["workload-a@example.com"].account_id == aws_organizations_account.this["workload-a@example.com"].id
+    error_message = "The primary contact must address the member account by its ID."
+  }
+
+  assert {
+    condition = (
+      aws_account_primary_contact.this["workload-b@example.com"].full_name == "Example Corp Cloud Platform"
+      && aws_account_primary_contact.this["workload-b@example.com"].company_name == "Example Corp"
+      && aws_account_primary_contact.this["workload-b@example.com"].phone_number == "+49 30 1234567"
+      && aws_account_primary_contact.this["workload-b@example.com"].address_line_1 == "Example Street 1"
+      && aws_account_primary_contact.this["workload-b@example.com"].city == "Berlin"
+      && aws_account_primary_contact.this["workload-b@example.com"].state_or_region == "Berlin"
+      && aws_account_primary_contact.this["workload-b@example.com"].postal_code == "10115"
+      && aws_account_primary_contact.this["workload-b@example.com"].country_code == "DE"
+    )
+    error_message = "Every field of the primary contact must reach the resource unchanged."
+  }
+
+  # Optional address fields that are not declared stay absent instead of
+  # being sent as empty strings, which the Account Management API refuses.
+  assert {
+    condition     = aws_account_primary_contact.this["workload-b@example.com"].address_line_2 == null && aws_account_primary_contact.this["workload-b@example.com"].website_url == null
+    error_message = "Undeclared optional primary-contact fields must stay null."
+  }
+}
+
+# --- Plan-time validation of the contact fields ---
+
+run "invalid_alternate_contact_type_rejected" {
+  command = plan
+
+  variables {
+    accounts = []
+    alternate_contacts = {
+      LEGAL = {
+        name          = "Legal Team"
+        title         = "Legal"
+        email_address = "legal@example.com"
+        phone_number  = "+49 30 1234563"
+      }
+    }
+  }
+
+  expect_failures = [
+    var.alternate_contacts,
+  ]
+}
+
+run "blank_alternate_contact_name_rejected" {
+  command = plan
+
+  variables {
+    accounts = []
+    alternate_contacts = {
+      BILLING = {
+        name          = "   "
+        title         = "Finance"
+        email_address = "aws-billing@example.com"
+        phone_number  = "+49 30 1234560"
+      }
+    }
+  }
+
+  expect_failures = [
+    var.alternate_contacts,
+  ]
+}
+
+run "invalid_alternate_contact_email_rejected" {
+  command = plan
+
+  variables {
+    accounts = []
+    alternate_contacts = {
+      BILLING = {
+        name          = "Finance Team"
+        title         = "Finance"
+        email_address = "aws-billing-at-example.com"
+        phone_number  = "+49 30 1234560"
+      }
+    }
+  }
+
+  expect_failures = [
+    var.alternate_contacts,
+  ]
+}
+
+run "invalid_alternate_contact_phone_rejected" {
+  command = plan
+
+  variables {
+    accounts = []
+    alternate_contacts = {
+      SECURITY = {
+        name          = "Security Team"
+        title         = "Security"
+        email_address = "aws-security@example.com"
+        phone_number  = "+49 30 SECURITY"
+      }
+    }
+  }
+
+  expect_failures = [
+    var.alternate_contacts,
+  ]
+}
+
+# The primary contact's phone number must carry the country code (leading +).
+run "primary_contact_phone_without_plus_rejected" {
+  command = plan
+
+  variables {
+    accounts = []
+    primary_contact = {
+      full_name       = "Example Corp Cloud Platform"
+      phone_number    = "030 1234567"
+      address_line_1  = "Example Street 1"
+      city            = "Berlin"
+      state_or_region = "Berlin"
+      postal_code     = "10115"
+      country_code    = "DE"
+    }
+  }
+
+  expect_failures = [
+    var.primary_contact,
+  ]
+}
+
+run "primary_contact_invalid_country_code_rejected" {
+  command = plan
+
+  variables {
+    accounts = []
+    primary_contact = {
+      full_name      = "Example Corp Cloud Platform"
+      phone_number   = "+49 30 1234567"
+      address_line_1 = "Example Street 1"
+      city           = "Berlin"
+      postal_code    = "10115"
+      country_code   = "Germany"
+    }
+  }
+
+  expect_failures = [
+    var.primary_contact,
+  ]
+}
+
+# AWS requires state_or_region for US, CA, GB, DE, JP, IN and BR addresses.
+run "primary_contact_without_state_rejected_where_required" {
+  command = plan
+
+  variables {
+    accounts = []
+    primary_contact = {
+      full_name      = "Example Corp Cloud Platform"
+      phone_number   = "+49 30 1234567"
+      address_line_1 = "Example Street 1"
+      city           = "Berlin"
+      postal_code    = "10115"
+      country_code   = "DE"
+    }
+  }
+
+  expect_failures = [
+    var.primary_contact,
+  ]
+}
+
+run "blank_primary_contact_field_rejected" {
+  command = plan
+
+  variables {
+    accounts = []
+    primary_contact = {
+      full_name       = "Example Corp Cloud Platform"
+      phone_number    = "+49 30 1234567"
+      address_line_1  = ""
+      city            = "Berlin"
+      state_or_region = "Berlin"
+      postal_code     = "10115"
+      country_code    = "DE"
+    }
+  }
+
+  expect_failures = [
+    var.primary_contact,
+  ]
 }

@@ -50,6 +50,8 @@ The finding consumers — GuardDuty findings export, Macie classification export
 | `resource_policy_enforcement` | Resource types whose policies are checked, with the optional remediation and `input_parameters` per entry. See [Resource Policy Enforcement](#resource-policy-enforcement) | `list(object)` | `[]` | no |
 | `resource_policy_enforcement_network_perimeter` | Network perimeter for the enforcement templates: when `enabled`, the quoted placeholder `"{{NETWORK_PERIMETER_VPC_IDS}}"` in each `policy_template` is replaced with the JSON array of the perimeter VPC IDs. See [Resource Policy Enforcement](#resource-policy-enforcement) | `object` | `{}` | no |
 | `resource_policy_enforcement_lambda_arn` | ARN of the Lambda evaluator backing the resource policy enforcement Config rules. Empty string means no evaluator is available and no Config rule is created. | `string` | `""` | no |
+| `resource_policy_enforcement_evaluator` | `external` (the default: the rules use `resource_policy_enforcement_lambda_arn`) or `shipped` (the module packages its own detection-only evaluator and the rules use it; the ARN must then be empty). See [The shipped evaluator](#the-shipped-evaluator) | `string` | `"external"` | no |
+| `resource_policy_evaluator_log_retention_days` | Retention of the shipped evaluator's own execution log group `/aws/lambda/tlz-resource-policy-evaluator` (0 = never expire) | `number` | `365` | no |
 | `resource_policy_enforcement_document` | Content of the remediation document. Passed in as a string: a bare file path would not survive the Terragrunt cache copy. Repo-relative `file()` reads inside the module resolve because the stack sources use the double-slash form (`${get_repo_root()}//modules/security`), which makes the repo root the cache copy root | `string` | `""` | no |
 | `guardduty_export_kms_key_arn` | Key that encrypts the exported findings. Required as soon as `guardduty_export_frequency` is set; a precondition enforces it | `string` | `""` | no |
 | `guardduty_export_prefix` | Prefix the findings are written under | `string` | `"guardduty/"` | no |
@@ -101,6 +103,7 @@ The finding consumers — GuardDuty findings export, Macie classification export
 | `enable_delete_default_vpc` | First step of removing the default VPC of the current region: it is taken into state. The removal itself happens in a second apply, after this toggle has been switched off again or the stack has been destroyed. Covers the current region only | `bool` | `false` | no |
 | `enable_delete_default_sg_rules` | Empty the default security group of its ingress and egress rules. Covers one VPC per apply | `bool` | `false` | no |
 | `default_vpc_id` | VPC whose default security group is emptied. Empty uses the default VPC of the region | `string` | `""` | no |
+| `account_defaults` | Three account-level settings of the current region, one resource per switch, every switch off: `imdsv2_required` makes IMDSv2 the default for new instances, `ami_block_public_access` blocks new public sharing of AMIs, `vpc_block_public_access` turns on VPC Block Public Access in `mode` `block-bidirectional` or `block-ingress`. Each interrupts something, see [Account-level defaults](#account-level-defaults) | `object` | all off, mode `block-bidirectional` | no |
 | `enable_fms_notification_channel` | Let Firewall Manager send its alerts to an SNS topic | `bool` | `false` | no |
 | `fms_notification_sns_topic_arn` | Topic that receives the alerts. Required when `enable_fms_notification_channel` is set | `string` | `""` | no |
 | `fms_notification_sns_role_name` | Role Firewall Manager assumes to publish to the topic | `string` | `"FMSNotificationRole"` | no |
@@ -231,6 +234,7 @@ The module creates the resource types below. They are grouped by the file that d
 | File | Resource types |
 |---|---|
 | `access-analyzer.tf` | `aws_accessanalyzer_analyzer` |
+| `account-defaults.tf` | `aws_ec2_instance_metadata_defaults`, `aws_ec2_image_block_public_access`, `aws_vpc_block_public_access_options` |
 | `audit-manager.tf` | `aws_auditmanager_account_registration`, `aws_organizations_delegated_administrator`, `aws_s3_bucket`, `aws_s3_bucket_versioning`, `aws_s3_bucket_server_side_encryption_configuration`, `aws_s3_bucket_public_access_block`, `aws_s3_bucket_lifecycle_configuration` |
 | `default-vpc.tf` | `aws_default_vpc`, `aws_default_security_group` |
 | `delegated-admin.tf` | `aws_organizations_delegated_administrator` |
@@ -241,7 +245,7 @@ The module creates the resource types below. They are grouped by the file that d
 | `kms.tf` | `aws_kms_key`, `aws_kms_alias` |
 | `macie.tf` | `aws_macie2_account`, `aws_macie2_organization_admin_account`, `aws_macie2_classification_export_configuration`, `aws_iam_role`, `aws_iam_role_policy`, `aws_lambda_function`, `aws_lambda_invocation` |
 | `password-policy.tf` | `aws_iam_account_password_policy` |
-| `resource-policy-enforcement.tf` | `aws_config_organization_custom_rule`, `aws_config_remediation_configuration` |
+| `resource-policy-enforcement.tf` | `aws_config_organization_custom_rule`, `aws_config_remediation_configuration`, `aws_iam_role`, `aws_iam_role_policy`, `aws_lambda_function`, `aws_cloudwatch_log_group`, `aws_lambda_permission` |
 | `securityhub.tf` | `aws_securityhub_account`, `aws_securityhub_organization_admin_account`, `aws_securityhub_standards_subscription`, `aws_securityhub_standards_control`, `aws_securityhub_finding_aggregator`, `aws_securityhub_automation_rule` |
 | `session-manager.tf` | `aws_iam_policy`, `aws_iam_role_policy_attachment`, `aws_ssm_document` |
 | `ssm-documents.tf` | `aws_ssm_service_setting`, `aws_ssm_document`, `aws_ssm_resource_data_sync` |
@@ -443,6 +447,82 @@ read by per-account stacks, but it does not reach anything here: the module
 cannot create providers for accounts it does not know at plan time. Every entry
 that sets it is reported by `resource_policy_deployment_targets_warning`.
 
+### The shipped evaluator
+
+`resource_policy_enforcement_evaluator = "shipped"` lets the module package its
+own evaluator instead of taking an ARN. `lambda/resource_policy_evaluator.py`
+becomes the function `tlz-resource-policy-evaluator`, with its role, its own
+log group (encrypted with the module's Lambda log key) and the permission for
+AWS Config to invoke it. Every Config rule of `resource_policy_enforcement`
+then uses that function, and `resource_policy_enforcement_lambda_arn` must stay
+empty. The default `external` keeps today's behaviour; `shipped` without an
+enabled entry plans nothing.
+
+The function detects only. It makes no call besides `config:PutEvaluations`
+and `config:GetResourceConfigHistory` (its role grants these two and its own
+logging, nothing else), so a finding never changes a policy. The rule's
+trigger stays the configuration change: for each changed resource the function
+reads the resource policy from the configuration item, compares it with the
+entry's `policy_template` and reports one evaluation. An item above the AWS
+Config size limit arrives as an oversized notification with only a summary.
+The function then reads the item itself from the Config API
+(`config:GetResourceConfigHistory` at the summary's capture time) and
+evaluates it the same way. If that read fails, the evaluation fails. The
+resource is NON_COMPLIANT when
+
+- a baseline statement is missing — the template's statements are identified
+  by their `Sid`, and each one has to be present;
+- a `Sid` appears more than once;
+- an appended `Allow` statement (a `Sid` the template does not declare) names
+  every principal (`"Principal": "*"`, `{"AWS": "*"}` or a `NotPrincipal`)
+  without any condition;
+- an appended `Allow` statement reaches outside the organization: a principal
+  of another account that the statement does not restrict with an
+  `aws:PrincipalOrgID` condition, or an `aws:PrincipalOrgID` condition naming
+  another organization. Service principals and `Deny` statements are not
+  judged.
+
+Only a positive operator (`StringEquals`, `StringLike`, their `ForAnyValue:`
+and `IfExists` forms) counts as a restriction to the organization. A negated
+operator such as `StringNotEquals` admits every principal the value does not
+name, so the statement is judged as if it carried no `aws:PrincipalOrgID`
+condition. A wildcard principal with nothing else is then NON_COMPLIANT, and
+so is a principal of another account. A `CanonicalUser` principal (an S3
+canonical user id) names no account and is not reported. `AWS` and
+`Federated` principals are judged as above.
+
+The organization is the `organizationId` input parameter of the entry when it
+is set, otherwise the `aws:PrincipalOrgID` value of the template itself. Two
+things are therefore required at plan time with `shipped`: every template
+statement carries a `Sid`, and the organization is named one of these two
+ways.
+
+Where AWS Config puts the policy differs per resource type, so the shipped
+function reads exactly these types:
+
+| Resource type | Policy in the configuration item |
+|---|---|
+| `AWS::S3::Bucket` | `supplementaryConfiguration.BucketPolicy.policyText` |
+| `AWS::KMS::Key` | `supplementaryConfiguration.Policy` |
+| `AWS::IAM::Role` | `configuration.assumeRolePolicyDocument` (URL-encoded); a service-linked role is NOT_APPLICABLE, its trust policy belongs to the service |
+| `AWS::SNS::Topic`, `AWS::SQS::Queue` | `configuration.Policy` |
+| `AWS::ECR::Repository` | `configuration.RepositoryPolicyText` |
+
+An enabled entry of any other type is rejected at plan with `shipped`. The
+configuration item of a Secrets Manager secret, for one, carries no resource
+policy, and the function makes no call to fetch one; keep `external` for such
+a type. A resource the function cannot read (a policy field that is not JSON,
+an item without the field its type is known to carry) makes the evaluation
+fail instead of reporting COMPLIANT.
+
+Remediation stays as it is: an entry's `remediation_action` creates a manual
+remediation configuration (`automatic = false`) for its rule, and nothing is
+remediated without an operator starting it. **Run a new `shipped` deployment
+detection-only for one evaluation cycle first.** Leave `remediation_action`
+unset and read the NON_COMPLIANT annotations in AWS Config; each names the
+offending `Sid` and the reason. Add the remediation only once the findings are
+the expected ones.
+
 ### Input parameters and the network perimeter
 
 `input_parameters` per entry is a `map(string)` that rides along with the
@@ -606,6 +686,36 @@ values by design; change them together.
 | `allow_users_to_change` | `bool` | `true` | — |
 | `hard_expiry` | `bool` | `false` | — |
 
+## Account-level defaults
+
+`account_defaults` manages three regional account settings, one resource per
+switch (`account-defaults.tf`). Every switch is off by default and creates
+nothing, so a deployment that does not set the input plans no change. The
+module runs per account in one region, so each switch covers the current
+region of the current account only; another region needs another deployment.
+
+```hcl
+account_defaults = {
+  imdsv2_required         = true
+  ami_block_public_access = true
+  vpc_block_public_access = { enabled = false, mode = "block-bidirectional" }
+}
+```
+
+| Switch | Resource | What it does when on | What it interrupts | Switching it off again |
+|---|---|---|---|---|
+| `imdsv2_required` | `aws_ec2_instance_metadata_defaults` (`http_tokens = required`) | Every instance launched in the region without explicit metadata options gets IMDSv2 only; the launch templates of `modules/ec2-compute` already set this per template | Medium: an instance launched outside those launch templates whose software still calls IMDSv1 loses its metadata and credentials at the next launch; running instances keep their options | Resets the metadata defaults of the region to no preference |
+| `ami_block_public_access` | `aws_ec2_image_block_public_access` (`block-new-sharing`) | AMIs of the region can no longer be made public | Low to medium: a workflow that publishes AMIs fails; AMIs that are already public stay public | Does **not** lift the block: AWS keeps the setting when the resource leaves the state. Lift it by hand with `aws ec2 disable-image-block-public-access --region <region>` |
+| `vpc_block_public_access` | `aws_vpc_block_public_access_options` (`internet_gateway_block_mode`) | `block-bidirectional`: no traffic in either direction through the internet gateways and egress-only internet gateways of every VPC in the region without an exclusion, which also stops every NAT gateway; `block-ingress`: inbound traffic from the internet is blocked, outbound through NAT gateways and egress-only internet gateways still flows | **High**: every internet-facing load balancer, public instance, CloudFront VPC origin and Global Accelerator target of the region in a VPC without an exclusion stops at once, in `block-bidirectional` every NAT gateway path too; Network Firewall and Gateway Load Balancer endpoints are blocked unless their subnets are excluded; Direct Connect over a public virtual interface is blocked. Site-to-Site VPN, Client VPN and Transit Gateway traffic is not affected. Create the VPC and subnet exclusions first (they can exist while the block is off), then switch the mode on | Sets the mode back to `off` |
+
+`mode` accepts `block-bidirectional` and `block-ingress`; `off` is refused at
+plan time, because the block is switched off with `enabled = false`. The
+settings are regional and account-wide, so they also reach VPCs, AMIs and
+instances this repository does not manage. An account whose VPC Block Public
+Access is governed by an Organizations declarative policy refuses the
+account-level change. No stack of this repository passes the input yet;
+`env/common.hcl.example` carries the key as a commented example.
+
 ## Provider Limits
 
 Two inputs record an intent and create nothing:
@@ -731,18 +841,21 @@ and no `destroy` and no test teardown removes it, in every deployment and not
 only in a test. The monitoring module declares the groups of its two
 functions for the same reason
 ([Lambda execution log groups](../monitoring/README.md#lambda-execution-log-groups));
-each of this module's two settings functions owns its group as well:
+each of this module's functions owns its group as well:
 
 | Log group | Resource | Retention |
 |---|---|---|
 | `/aws/lambda/tlz-guardduty-scan-settings` | `aws_cloudwatch_log_group.guardduty_scan_settings` | `guardduty_scan_settings_log_retention_days` (default `365`) |
 | `/aws/lambda/tlz-macie-session-settings` | `aws_cloudwatch_log_group.macie_session_settings` | `macie_session_settings_log_retention_days` (default `365`) |
+| `/aws/lambda/tlz-resource-policy-evaluator` | `aws_cloudwatch_log_group.resource_policy_evaluator` | `resource_policy_evaluator_log_retention_days` (default `365`) |
 
 Each name derives from its function rather than being spelled out again, so a
-group can never disagree with the function it belongs to. Both functions are invoked synchronously by
+group can never disagree with the function it belongs to. The two settings functions are invoked synchronously by
 Terraform during the apply, so every `aws_lambda_invocation` depends on the
 group — including each of the three Macie invocations, since which one runs
-first depends on the toggles rather than on the chain between them.
+first depends on the toggles rather than on the chain between them. The
+resource-policy evaluator is invoked by AWS Config, so its invoke permission
+depends on the group instead.
 
 **Existing installations must import the group before the next apply.** In any
 account where one of these functions has already been invoked, its log group
@@ -757,6 +870,7 @@ stack's root module, so the address carries no `module.` prefix), then apply:
 ```sh
 terragrunt import 'aws_cloudwatch_log_group.guardduty_scan_settings[0]' /aws/lambda/tlz-guardduty-scan-settings
 terragrunt import 'aws_cloudwatch_log_group.macie_session_settings[0]' /aws/lambda/tlz-macie-session-settings
+terragrunt import 'aws_cloudwatch_log_group.resource_policy_evaluator[0]' /aws/lambda/tlz-resource-policy-evaluator
 ```
 
 ## Further Documentation

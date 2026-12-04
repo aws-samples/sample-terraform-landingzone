@@ -2,7 +2,7 @@
 
 Centralized logging infrastructure for the Landing Zone: org-wide CloudTrail, AWS Config recorder/aggregator, and a KMS-encrypted central S3 log bucket.
 
-Every resource, the central log bucket included, is created in the account of the provider the caller passes in. The `management/logging` stack of this repository has no `cross_account.hcl`, so it runs with the management account's provider and the central log bucket lives in the **management account**. `log_archive_account_id` names the bucket (`tlz-central-logs-<log-archive-account>-<region>`); it does not place it in the Log-Archive account. The central bucket and the log bucket key grant `delivery.logs` (VPC flow logs and other vended logs) for the deploying account only, scoped by `aws:SourceAccount` and `aws:SourceArn`.
+Every resource, the central log bucket included, is created in the account of the provider the caller passes in. The `management/logging` stack of this repository has no `cross_account.hcl`, so it runs with the management account's provider and the central log bucket lives in the **management account**. `log_archive_account_id` names the bucket (`tlz-central-logs-<log-archive-account>-<region>`); it does not place it in the Log-Archive account. The central bucket and the log bucket key grant `delivery.logs` (VPC flow logs and other vended logs) for every account of the organization, scoped by `aws:SourceOrgID` (`organization_id`) and `aws:SourceArn` (the logs service of the bucket's region); the bucket grant covers the `AWSLogs/<account>/` and `AWSLogs/aws-account-id=<account>/` prefixes the delivery writes.
 
 ## Inputs
 
@@ -15,7 +15,7 @@ Every resource, the central log bucket included, is created in the account of th
 | `kms_key_administrators` | ARNs for KMS key administration | `list(string)` | `[]` | no |
 | `force_destroy` | Allow the log buckets to be destroyed while they still hold objects. For throw-away environments | `bool` | `false` | no |
 | `cloudtrail_management_events` | Record management events in the organization trail | `bool` | `true` | no |
-| `cloudtrail_s3_data_events` | Record S3 data events in the organization trail. Switching it off lowers cost and loses object-level history | `bool` | `true` | no |
+| `cloudtrail_s3_data_events` | Record S3 data events in the organization trail. Objects of the module's own log buckets (the central bucket and, when enabled, the separate access-logs bucket) are always left out, so the trail does not record its own log deliveries. Switching it off lowers cost and loses object-level history | `bool` | `true` | no |
 | `cloudtrail_lambda_data_events` | Record Lambda data events in the organization trail | `bool` | `true` | no |
 | `cloudtrail_insights` | Insight types to enable on the trail: `ApiCallRateInsight`, `ApiErrorRateInsight` | `list(string)` | `[]` | no |
 | `s3_lifecycle_rules` | Retention per prefix (`cloudtrail/`, `config/`, `s3-access-logs/`) on the central bucket. `null` applies the single `log_retention_days` value to every object | `object` | `null` | no |
@@ -26,7 +26,7 @@ Every resource, the central log bucket included, is created in the account of th
 | `cloudwatch_log_exclusions` | Log group names or patterns that no subscription filter is attached to | `list(string)` | `[]` | no |
 | `cloudwatch_log_exclusion_rules` | Structured exclusions beside the flat list: scope by account, organizational unit and region, exclude by name, prefix or entirely | `list(object)` | `[]` | no |
 | `deployment_organizational_unit` | Organizational unit of the account this module deploys into. Read by the `organizational_units` selector of the exclusion rules | `string` | `""` | no |
-| `cloudwatch_log_account_subscription` | Account-wide subscription filter policy covering every log group, minus what `selection_criteria` excludes | `object` | `{}` | no |
+| `cloudwatch_log_account_subscription` | Account-wide subscription filter policy covering every log group, minus what `selection_criteria` excludes; unset, it excludes the record-processor Lambda's own log group while that processor is enabled | `object` | `{}` | no |
 | `kinesis_pipeline_config` | Tuning of the CloudWatch-to-S3 archive pipeline: stream retention and capacity, delivery buffering, compression, file extension, error prefix and the optional record-processor Lambda. `{}` keeps the production values | `object` | `{}` | no |
 | `cloudtrail_sns_topic_name` | Name of an SNS topic that the organization trail notifies. Empty creates no topic | `string` | `""` | no |
 | `cloudtrail_org_trail_name` | Name of the organization trail. The default is the production name of the trail; its CloudWatch log group derives from it as `/aws/cloudtrail/<name>` and the central bucket policy scopes its CloudTrail grants to it. Overridable so a live apply-test can scope its own trail — see [Fixed resource names](#fixed-resource-names) | `string` | `"tlz-org-trail"` | no |
@@ -77,6 +77,7 @@ Every resource, the central log bucket included, is created in the account of th
 | `guardduty_export_prefix` | S3 prefix of the GuardDuty PutObject grant in the central log bucket policy. Carries the same value as the security module's `guardduty_export_prefix` — the publishing destination writes where this grant allows | `string` | `"guardduty/"` | no |
 | `finding_export_source_account_ids` | Account ids, besides the deploying account, whose GuardDuty publishing destination and Macie classification export write to the central log bucket — the Audit account when the finding consumers run there. Each id joins the `aws:SourceAccount` condition of the GuardDuty and Macie grants on the bucket policy and the Macie statement of the bucket key. Empty keeps the generated documents unchanged | `list(string)` | `[]` | no |
 | `guardduty_root_export_cleanup` | Remediation of GuardDuty findings a broken-export workaround wrote to the bucket root. One lifecycle rule per detector account expires the objects under `AWSLogs/<account-id>/GuardDuty/`; empty `account_ids` reads the deploying account. `null` sets no rule | `object` | `null` | no |
+| `control_tower_log_archive_role_arns` | IAM role ARNs of the Control Tower Log Archive account that read the archived logs (`aws-controltower-ReadOnlyExecutionRole`), each granted `kms:Decrypt` on the log bucket key. Set when the key encrypts the centralized logging of a Control Tower landing zone; see [Control Tower centralized logging](#control-tower-centralized-logging). Empty keeps the key policy unchanged | `list(string)` | `[]` | no |
 | `central_log_bucket_policies` | Additional and overriding policies of the central log bucket and its KMS key. `{}` keeps the generated documents | `object` | `{}` | no |
 | `access_logs_bucket_policies` | Additional and overriding policy of the separate access logs bucket. Requires `enable_separate_access_logs_bucket` | `object` | `{}` | no |
 | `elb_log_bucket_policies` | Additional and overriding policy of the load balancer log bucket. Requires `enable_elb_log_bucket` | `object` | `{}` | no |
@@ -361,7 +362,12 @@ inputs, and an account-wide alternative exists beside them:
   both.
 - **`cloudwatch_log_account_subscription`** — one subscription filter policy
   for the whole account instead of per-group filters. `selection_criteria`
-  carves out log groups (`LogGroupName NOT IN ["a", "b"]`); an empty
+  carves out log groups (`LogGroupName NOT IN ["a", "b"]`); left unset, it
+  carves out the record-processor Lambda's own execution log group while that
+  processor is enabled, since the policy would otherwise feed the processor's
+  runtime lines back into the pipeline it serves, and carves out nothing
+  otherwise. An explicit value replaces that default, so name the processor's
+  group again to keep it out. An empty
   `destination_arn` targets the module-managed Kinesis stream, like the
   per-group filters. `policy_name` defaults to `tlz-account-log-subscription`
   and exists for live apply-tests — see
@@ -480,6 +486,36 @@ Macie key statement additionally names the export configuration and the
 classification jobs of each account as `aws:SourceArn`. With the empty
 default the documents name the deploying account alone, as before.
 
+### Control Tower centralized logging
+
+The log bucket key can also encrypt the centralized logging of an AWS
+Control Tower landing zone (the control-tower module's
+`centralized_logging_kms_key_arn`). Control Tower reads the archived objects
+from the Audit account through the Log Archive account's
+`aws-controltower-ReadOnlyExecutionRole`, which needs `kms:Decrypt` on the
+key. `control_tower_log_archive_role_arns` adds one statement,
+`AllowControlTowerLogArchiveDecrypt`, that grants exactly that action to the
+listed role ARNs:
+
+```hcl
+control_tower_log_archive_role_arns = [
+  "arn:aws:iam::<log-archive-account>:role/aws-controltower-ReadOnlyExecutionRole",
+]
+```
+
+Apply this module first, then the landing zone with the key ARN. Control
+Tower checks the key policy before it creates or updates the landing zone,
+and it re-encrypts new objects only. The Control Tower user guide also
+lists a `config` and a `cloudtrail` service grant for the key. The generated
+policy grants AWS Config both actions the guide names. CloudTrail gets
+`kms:GenerateDataKey*` under the trail encryption context of this account
+and Region, not the `kms:Decrypt` the guide's CloudTrail statement also
+names. Should the check ask for it, append the guide's statement through
+`central_log_bucket_policies.kms_attachments`.
+With the empty default the key policy is unchanged. This path has not been
+applied against a live landing zone; the module tests check the rendered
+policy only.
+
 While the export was broken, a workaround pointed the destination at the bare
 bucket, so findings were written to the bucket **root** as
 `AWSLogs/<account-id>/GuardDuty/...` — outside every `guardduty/`-prefixed
@@ -555,7 +591,7 @@ Switching a live deployment from `true` to `false` **destroys** the module's rec
 | `log_retention_days` | Retention in days that the central log bucket applies |
 | `cloudwatch_log_group_retention` | Retention in days of the trail's log group (`null` when no log group exists) |
 | `kms_key_arn` | ARN of the KMS key that encrypts the log buckets |
-| `cloudtrail_s3_data_events` | Whether the trail records S3 data events |
+| `cloudtrail_s3_data_events` | Whether the trail records S3 data events (objects of the module's own log buckets excluded) |
 | `cloudtrail_lambda_data_events` | Whether the trail records Lambda data events |
 | `cloudtrail_insights` | Insight types active on the trail |
 | `s3_lifecycle_rules` | Retention per prefix in force on the central bucket (`null` when the single retention value applies) |

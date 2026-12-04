@@ -25,12 +25,19 @@
 %{ endif ~}
 %{ if cloudwatch_log_group != "" ~}
     ,{
+      "Sid": "CloudWatchDescribeLogGroups",
+      "Effect": "Allow",
+      "Action": [
+        "logs:DescribeLogGroups"
+      ],
+      "Resource": "*"
+    },
+    {
       "Sid": "CloudWatchSessionLogging",
       "Effect": "Allow",
       "Action": [
         "logs:CreateLogStream",
         "logs:PutLogEvents",
-        "logs:DescribeLogGroups",
         "logs:DescribeLogStreams"
       ],
       "Resource": "${arn_prefix}:logs:*:${account_id}:log-group:${cloudwatch_log_group}:*"
@@ -41,7 +48,9 @@
       "Sid": "KMSSessionEncryption",
       "Effect": "Allow",
       "Action": [
-        "kms:GenerateDataKey"
+        "kms:GenerateDataKey",
+        "kms:Decrypt",
+        "kms:DescribeKey"
       ],
       "Resource": "${kms_key_id}"
     }

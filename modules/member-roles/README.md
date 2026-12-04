@@ -6,6 +6,17 @@ Creates, in one member account, the IAM roles and customer-managed policies whos
 
 A role that already exists in a member account under the same name (created by other means) makes the apply fail with `EntityAlreadyExists`; import it into the unit's state first.
 
+## The AWS Config service-linked role
+
+The AWS Config recorders reference the service-linked role `AWSServiceRoleForConfig` in every account, and IAM creates it only on request. With `create_config_service_linked_role = true` the module creates it in the account (`config.amazonaws.com`, or `config.amazonaws.eu` in the `aws-eusc` partition). The default `false` plans nothing and leaves the role to the `aws iam create-service-linked-role` step of the getting-started guide. The role is account-wide and does not follow `deployment_targets`. Module input only: no stack passes it and `env/common.hcl` has no key for it. A deployment through `stacks/` keeps the default; the value reaches the account only when the module is called with it.
+
+IAM refuses a second service-linked role for the same service with `InvalidInput` ("has been taken"). Before turning the toggle on in an account that already has the role, import it with the role ARN as the ID, under the module's address (`module.acct_<account-id>.` in `stacks/management/member-roles`):
+
+```bash
+terraform import 'module.acct_<account-id>.aws_iam_service_linked_role.config[0]' \
+  arn:aws:iam::<account-id>:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig
+```
+
 ## Inputs
 
 | Name | Description | Type | Default | Required |
@@ -18,6 +29,7 @@ A role that already exists in a member account under the same name (created by o
 | `partition` | `aws` or `aws-eusc`; expands partition-neutral managed policy names | `string` | `"aws"` | no |
 | `roles` | Role definitions as in the iam module, plus `customer_managed_policy_names`. Only entries whose `deployment_targets` name this account are created. A policy named in `customer_managed_policy_names` or as `permissions_boundary` must be deployed to the same account, else the plan fails | `list(object)` | `[]` | no |
 | `customer_managed_policies` | Customer-managed policy definitions as in the iam module, selected by the same rule | `list(object)` | `[]` | no |
+| `create_config_service_linked_role` | Create the AWS Config service-linked role `AWSServiceRoleForConfig` in this account, the role the Config recorders reference. `false` plans nothing and leaves the role to the guide's `create-service-linked-role` step. An account that already has the role needs an `import` first (`InvalidInput` otherwise) | `bool` | `false` | no |
 
 ## Outputs
 
@@ -36,6 +48,7 @@ The module creates the resource types below, all of them in `main.tf`. Which of 
 - `aws_iam_role_policy_attachment`
 - `aws_iam_role_policy`
 - `aws_iam_instance_profile`
+- `aws_iam_service_linked_role` (only with `create_config_service_linked_role = true`)
 
 ## Usage Example
 

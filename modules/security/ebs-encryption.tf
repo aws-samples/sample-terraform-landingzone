@@ -42,8 +42,9 @@ resource "aws_kms_alias" "ebs_default" {
 # exist, and the role appears only with the account's first Auto Scaling
 # group, so the grant is added only when the lookup finds the role.
 # shortcut: a role created after this apply gets its grant at the next apply
-# of this stack; declare aws_iam_service_linked_role here once every account
-# that runs this module is known to have or want the role.
+# of this stack; declare aws_iam_service_linked_role here behind a toggle, as
+# modules/member-roles does for the AWS Config role, once every account that
+# runs this module is known to have or want the role.
 data "aws_iam_roles" "autoscaling_service_linked" {
   count = var.enable_ebs_default_encryption && var.ebs_default_kms_key_arn == "" ? 1 : 0
 

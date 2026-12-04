@@ -124,6 +124,10 @@ inputs = {
   # stacks/management/security reads for modules/security, so both modules take
   # exactly one path for the same target selection.
   guardduty_deployment_targets = local.compliance.locals.guardduty_deployment_targets
+  # Makes the list effective: GuardDuty then runs only in the listed accounts
+  # and below the listed OUs. false (the module default) keeps the org-wide
+  # coverage whatever the list holds.
+  selective_coverage_enabled = try(local.common.locals.selective_coverage_enabled, false)
 
   # Security Hub standards from compliance loader
   security_hub_standards = local.compliance.locals.filtered_security_hub_standards

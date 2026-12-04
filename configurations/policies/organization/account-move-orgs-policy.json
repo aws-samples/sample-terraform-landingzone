@@ -5,9 +5,26 @@
       "Effect": "Allow",
       "Action": [
         "organizations:DescribeAccount",
-        "organizations:ListParents"
+        "organizations:ListParents"%{ if account_move_action == "enforce" },
+        "organizations:MoveAccount",
+        "organizations:AttachPolicy"%{ endif }
       ],
       "Resource": "*"
-    }
+    }%{ if account_move_action == "report" },
+    {
+      "Sid": "PublishToAlertTopic",
+      "Effect": "Allow",
+      "Action": "sns:Publish",
+      "Resource": "${alert_topic_arn}"
+    },
+    {
+      "Sid": "EncryptForAlertTopic",
+      "Effect": "Allow",
+      "Action": [
+        "kms:GenerateDataKey*",
+        "kms:Decrypt"
+      ],
+      "Resource": "${alert_topic_key_arn}"
+    }%{ endif }
   ]
 }

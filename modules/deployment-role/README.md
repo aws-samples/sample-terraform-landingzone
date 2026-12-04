@@ -33,7 +33,7 @@ The inline policy is read from one of two files in `configurations/policies/depl
 | `narrow_grants` | Document | Security-service and Identity Center grants |
 |-----------------|----------|---------------------------------------------|
 | `false` (default) | `role-inline-policy.json` | `guardduty:*`, `securityhub:*`, `macie2:*`, `access-analyzer:*`, `sso:*`, `sso-directory:*`, `identitystore:*` on `*` |
-| `true` | `role-inline-policy-narrow.json` | 98 enumerated actions, one row per resource type the modules declare — see the [policies README](../../configurations/policies/deployment/README.md) |
+| `true` | `role-inline-policy-narrow.json` | 106 enumerated actions, one row per resource type the modules declare — see the [policies README](../../configurations/policies/deployment/README.md) |
 
 Outside those seven grants the two documents are identical; `budgets:*`, `controltower:*` and `servicecatalog:*` are out of scope and stay in both. `tests/test_deployment_role_narrow_grants.py` pins the narrow document to the modules' resource types and to the default document (it may grant nowhere more), and `tests/deployment-role.tftest.hcl` pins the wiring: the flag reaches the rendered policy, the default renders the default document byte for byte.
 

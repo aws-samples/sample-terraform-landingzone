@@ -37,9 +37,9 @@ resource "aws_organizations_policy_attachment" "scp" {
   target_id = lookup(local.target_name_to_id, each.value.target, each.value.target)
 
   lifecycle {
-    # Hard quota: at most 5 SCPs directly attached per target (scp-quota.tf).
+    # Hard quota: at most 10 SCPs directly attached per target (scp-quota.tf).
     # Rejecting the plan here keeps the API from attaching part of the set
-    # and then failing on the sixth policy.
+    # and then failing on the eleventh policy.
     precondition {
       condition     = local.scp_attachment_count_by_target[each.value.target] <= local.scp_attachments_per_target_quota
       error_message = local.scp_quota_error
@@ -80,7 +80,7 @@ resource "aws_organizations_policy_attachment" "pipeline_scp" {
   target_id = var.pipeline_scp_config.infrastructure_ou_id
 
   lifecycle {
-    # Hard quota: at most 5 SCPs directly attached per target (scp-quota.tf).
+    # Hard quota: at most 10 SCPs directly attached per target (scp-quota.tf).
     # The pipeline SCP counts toward the quota of its infrastructure OU.
     precondition {
       condition     = local.scp_attachment_count_by_target[var.pipeline_scp_config.infrastructure_ou_id] <= local.scp_attachments_per_target_quota

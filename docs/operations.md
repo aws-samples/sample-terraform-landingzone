@@ -14,6 +14,8 @@ cd stacks/management/security
 terragrunt plan && terragrunt apply
 ```
 
+Before the plan, run `make config-check` from the repository root. It reads `env/common.hcl` and `env/accounts.hcl` offline and names every key that neither the matching `*.example` file nor any unit under `stacks/` or `configurations/` reads. The closest known key is the hint: `env/common.hcl:85: unrecognized key enable_loging (did you mean enable_logging?)`. Every optional key is read with a default, so a misspelt key would otherwise plan the default without a word. A file whose keys are all known prints no line below the heading. The check only warns. `CONFIG_CHECK=strict make config-check` fails on a finding.
+
 Before the FIRST org-wide apply against accounts that an earlier deployment already populated, import what already lives there: [Importing the Existing Deployment](import-existing-deployment.md) (46 objects, one-time, by hand).
 
 ## Enabling/Disabling Modules
@@ -415,7 +417,7 @@ and accepted — wait out the retention or exclude the bucket from the destroy.
    terragrunt apply
    ```
 
-AWS enforces a quota of 5 SCPs per OU or account. Check current attachment counts before adding new policies. Use `aws organizations list-policies-for-target` to verify.
+AWS enforces a hard quota of 10 SCPs directly attached per root, OU or account (AWS raised it from 5; it cannot be increased by request). Check current attachment counts before adding new policies. Use `aws organizations list-policies-for-target` to verify.
 
 ### RCPs and declarative policies
 
@@ -481,6 +483,7 @@ All logs are stored in the central S3 bucket. The bucket is created by `stacks/m
 | `s3-access-logs/` | Not written. With `enable_separate_access_logs_bucket = true` the S3 server access logs of the central bucket go to this prefix in the separate access logs bucket; otherwise object access to the central bucket is recorded by the S3 data events of the organization trail (`cloudtrail_s3_data_events`, on by default) | S3 access logging |
 | `guardduty/` | GuardDuty findings export | GuardDuty S3 publishing |
 | `cur/` | Cost and Usage Reports | AWS CUR |
+| `vpc-flow-logs/` | VPC and Transit Gateway flow logs of every account of the organization, each under its own `AWSLogs/<account>/` prefix. The bucket policy and the log bucket key admit the delivery from any member account (`aws:SourceOrgID`, `aws:SourceArn` of the region's logs service); `aws ec2 describe-flow-logs` shows the delivery state per flow log (`DeliverLogsStatus`, `DeliverLogsErrorMessage`) | VPC Flow Logs (`delivery.logs`) |
 | `elb-logs/` | ELB access logs (separate bucket) | ELB access logging |
 
 Only three prefixes have S3 lifecycle rules: `cloudtrail/`, `config/` and
@@ -726,6 +729,8 @@ validation.
 |---|---|
 | Cannot assume IAM Role | Check `account_access_role_name`, role existence, trust policy |
 | ConstraintViolationException on account creation | AWS concurrent limit — retry with `terragrunt apply` |
+| ResourceAlreadyExistsException on a service quota request | An increase request for that quota is already open (Service Quotas allows one per quota). Import it, then apply again: in `stacks/management/service-quotas`, `terragrunt import 'aws_servicequotas_service_quota.this["vpc/L-F678F1CE"]' vpc/L-F678F1CE` for the `vpc` / `L-F678F1CE` entry; see [Recovering an Open Request](../modules/service-quotas/README.md#recovering-an-open-request) |
+| QuotaExceededException on a service quota request | The account's cap on concurrently open increase requests is reached. Hard stop, not retried — wait until open requests are approved or closed, then apply again |
 | ResourceNotFoundException for Control Tower | Corrupted state — delete via `aws controltower delete-landing-zone` |
 | Module dependency warning | Enable the required upstream module |
 | Macie warning in aws-eusc | Expected — Macie is auto-skipped. Set `enable_macie = false` to suppress |

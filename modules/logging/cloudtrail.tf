@@ -61,6 +61,19 @@ locals {
   # the CloudTrail statements of the bucket policy template; the trail's
   # postcondition pins it to the ARN AWS actually returns.
   org_trail_arn = "${local.arn_prefix}:cloudtrail:${local.region}:${local.account_id}:trail/${var.cloudtrail_org_trail_name}"
+
+  # Object ARN prefixes the S3DataEvents selector leaves out: the buckets this
+  # module writes logs INTO. The trail delivers into the central bucket, and S3
+  # server access logging delivers into the access-logs bucket; a selector that
+  # matched every object would record each of those deliveries as a data event
+  # and write that record into the same bucket. The trailing slash scopes each
+  # prefix to the bucket's objects. The list holds only the buckets that exist:
+  # the access-logs entry appears with enable_separate_access_logs_bucket and is
+  # absent otherwise (CloudTrail rejects an empty entry).
+  s3_data_event_excluded_arn_prefixes = concat(
+    ["${aws_s3_bucket.central_logs.arn}/"],
+    [for bucket in aws_s3_bucket.access_logs : "${bucket.arn}/"],
+  )
 }
 
 resource "aws_cloudtrail" "org_trail" {
@@ -93,7 +106,8 @@ resource "aws_cloudtrail" "org_trail" {
     }
   }
 
-  # Data Events (S3) — conditional on var.cloudtrail_s3_data_events
+  # Data Events (S3) — conditional on var.cloudtrail_s3_data_events. The
+  # module's own log buckets are left out (local.s3_data_event_excluded_arn_prefixes).
   dynamic "advanced_event_selector" {
     for_each = var.cloudtrail_s3_data_events ? [1] : []
     content {
@@ -107,6 +121,11 @@ resource "aws_cloudtrail" "org_trail" {
       field_selector {
         field  = "resources.type"
         equals = ["AWS::S3::Object"]
+      }
+
+      field_selector {
+        field           = "resources.ARN"
+        not_starts_with = local.s3_data_event_excluded_arn_prefixes
       }
     }
   }
@@ -417,6 +436,25 @@ resource "aws_cloudwatch_log_subscription_filter" "this" {
 # destination_arn targets the module-managed Kinesis stream with its delivery
 # role; an external destination brings its own permissions.
 
+locals {
+  # What an unset selection_criteria carves out. With scope ALL the policy
+  # subscribes the record-processor Lambda's own execution log group
+  # (kinesis-pipeline.tf) as well, and every invocation's runtime lines then
+  # re-enter the pipeline the processor serves: a loop that never ends. The
+  # group is excluded whenever the processor exists; the name follows the
+  # declared group, so an operator-set function name cannot leave it
+  # subscribed. Without the processor there is no module-owned group to carve
+  # out and the value stays null, which keeps the plan of every deployment
+  # that applied the policy before empty (selection_criteria forces
+  # replacement). An explicit selection_criteria is the operator's and
+  # replaces this default.
+  account_subscription_default_selection_criteria = (
+    local.firehose_processor_enabled
+    ? "LogGroupName NOT IN [\"${aws_cloudwatch_log_group.firehose_processor[0].name}\"]"
+    : null
+  )
+}
+
 resource "aws_cloudwatch_log_account_policy" "subscription" {
   count = var.cloudwatch_log_account_subscription.enabled ? 1 : 0
 
@@ -441,7 +479,13 @@ resource "aws_cloudwatch_log_account_policy" "subscription" {
     : {},
   ))
 
-  selection_criteria = var.cloudwatch_log_account_subscription.selection_criteria
+  # A null input takes the module default above (coalesce would error when
+  # both are null, and null is the value that keeps today's plan).
+  selection_criteria = (
+    var.cloudwatch_log_account_subscription.selection_criteria != null
+    ? var.cloudwatch_log_account_subscription.selection_criteria
+    : local.account_subscription_default_selection_criteria
+  )
 
   # PutAccountPolicy VERIFIES delivery synchronously: CloudWatch Logs assumes
   # RoleArn and puts a real test record on DestinationArn during the API call,

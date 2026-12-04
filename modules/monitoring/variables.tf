@@ -351,14 +351,14 @@ variable "enable_log_group_onboarding" {
 }
 
 variable "log_group_onboarding" {
-  description = "Defaults the onboarding automation applies to newly created log groups. Read only while enable_log_group_onboarding is set. destination_arn and subscription_role_arn come as a pair: the filter cannot be attached without the role CloudWatch Logs assumes. retention_in_days and kms_key_arn also shape the function's own execution log group /aws/lambda/tlz-log-group-onboarding, which the module declares as a managed resource; excluded_log_group_patterns governs only what the automation touches, not that module-owned group."
+  description = "Defaults the onboarding automation applies to newly created log groups. Read only while enable_log_group_onboarding is set. destination_arn and subscription_role_arn come as a pair: the filter cannot be attached without the role CloudWatch Logs assumes. retention_in_days and kms_key_arn also shape the function's own execution log group /aws/lambda/tlz-log-group-onboarding, which the module declares as a managed resource; excluded_log_group_patterns governs only what the automation touches, not that module-owned group, and defaults to the landing zone's own Lambda execution log groups — this function's, the SNS forwarder's and the archive pipeline's record processor /aws/lambda/tlz-cw-log-processor, whose runtime lines would otherwise be forwarded back into the pipeline it serves; an explicit list replaces the default, so name them again to keep them out."
   type = object({
     retention_in_days           = optional(number, 365)
     kms_key_arn                 = optional(string, "")
     destination_arn             = optional(string, "")
     subscription_role_arn       = optional(string, "")
     filter_pattern              = optional(string, "")
-    excluded_log_group_patterns = optional(list(string), [])
+    excluded_log_group_patterns = optional(list(string), ["/aws/lambda/tlz-log-group-onboarding", "/aws/lambda/tlz-sns-forwarder", "/aws/lambda/tlz-cw-log-processor"])
   })
   default = {}
 

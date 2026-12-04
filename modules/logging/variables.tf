@@ -455,7 +455,7 @@ variable "deployment_organizational_unit" {
 # --- Account-Wide CloudWatch Log Subscription ---
 
 variable "cloudwatch_log_account_subscription" {
-  description = "Account-wide CloudWatch Logs subscription filter policy. Where cloudwatch_log_subscriptions attaches one filter per named log group, this policy covers every log group of the account, minus what selection_criteria excludes (format: LogGroupName NOT IN [\"a\", \"b\"]). An empty destination_arn targets the module-managed Kinesis Data Stream. policy_name defaults to the production name (tlz-account-log-subscription). Logs PutAccountPolicy is an UPSERT keyed by that name, and an account allows ONE subscription filter policy per region: a live apply-test that keeps the default silently adopts a live policy of that name and its teardown deletes it, whereas a test-scoped name (tlz-l4test-) makes the same collision fail loudly with LimitExceededException — so override it in every live test. Not pinned to the tlz- namespace: no organization guardrail names a Logs account-policy ARN. {} keeps the account without such a policy."
+  description = "Account-wide CloudWatch Logs subscription filter policy. Where cloudwatch_log_subscriptions attaches one filter per named log group, this policy covers every log group of the account, minus what selection_criteria excludes (format: LogGroupName NOT IN [\"a\", \"b\"]). A null selection_criteria excludes the record-processor Lambda's own execution log group (/aws/lambda/<firehose_processor_function_name>) while that processor is enabled — the policy would otherwise subscribe the processor's own runtime lines into the pipeline it serves, a loop without end — and excludes nothing otherwise; an explicit value replaces that default, so name the processor's group again to keep it out. An empty destination_arn targets the module-managed Kinesis Data Stream. policy_name defaults to the production name (tlz-account-log-subscription). Logs PutAccountPolicy is an UPSERT keyed by that name, and an account allows ONE subscription filter policy per region: a live apply-test that keeps the default silently adopts a live policy of that name and its teardown deletes it, whereas a test-scoped name (tlz-l4test-) makes the same collision fail loudly with LimitExceededException — so override it in every live test. Not pinned to the tlz- namespace: no organization guardrail names a Logs account-policy ARN. {} keeps the account without such a policy."
   type = object({
     enabled            = optional(bool, false)
     filter_pattern     = optional(string, "")
@@ -1901,6 +1901,25 @@ variable "finding_export_source_account_ids" {
   validation {
     condition     = length(distinct(var.finding_export_source_account_ids)) == length(var.finding_export_source_account_ids)
     error_message = "finding_export_source_account_ids must not contain duplicates."
+  }
+}
+
+variable "control_tower_log_archive_role_arns" {
+  description = "IAM role ARNs of the Control Tower Log Archive account that read the archived logs — aws-controltower-ReadOnlyExecutionRole of that account, which the Audit account's aws-controltower-AuditReadOnlyRole assumes. Each ARN is granted kms:Decrypt on the log bucket key in one statement; set it when this key encrypts the centralized logging of a Control Tower landing zone (the control-tower module's centralized_logging_kms_key_arn) and apply this module before the landing zone update. Empty keeps the generated key policy unchanged."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for arn in var.control_tower_log_archive_role_arns :
+      can(regex("^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", arn))
+    ])
+    error_message = "Every control_tower_log_archive_role_arns entry must be an IAM role ARN (arn:<partition>:iam::<account-id>:role/<name>) — it becomes a principal of the log bucket key policy."
+  }
+
+  validation {
+    condition     = length(distinct(var.control_tower_log_archive_role_arns)) == length(var.control_tower_log_archive_role_arns)
+    error_message = "control_tower_log_archive_role_arns must not contain duplicates."
   }
 }
 

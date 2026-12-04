@@ -303,7 +303,12 @@ defaults from `log_group_onboarding` to the new group:
   filter when set; the two come as a pair. `filter_pattern` narrows what the
   filter forwards.
 - `excluded_log_group_patterns` — groups the automation leaves untouched:
-  exact names or prefixes with a trailing `*`.
+  exact names or prefixes with a trailing `*`. The default names the landing
+  zone's own Lambda execution log groups: `/aws/lambda/tlz-log-group-onboarding`,
+  `/aws/lambda/tlz-sns-forwarder` and the archive pipeline's record processor
+  `/aws/lambda/tlz-cw-log-processor`, whose runtime lines a filter would feed
+  back into the pipeline it serves. An explicit list replaces the default, so
+  name them again (or a prefix that covers them) to keep them out.
 
 Failed onboarding events land in a dead-letter queue
 (`log_group_onboarding_dlq_name`, default `tlz-log-group-onboarding-dlq`)
@@ -344,8 +349,8 @@ implicitly. For the onboarding function the values are the ones the automation
 applies to every other group — and the ones a self-onboarding would apply to
 this group wherever no exclusion pattern keeps it off;
 `excluded_log_group_patterns` governs what the automation touches and does
-not exempt this module-owned resource — the README example above excludes
-`/aws/lambda/*` and the function's group is bounded regardless. Neither group sets `skip_destroy`: a destroy of the stack
+not exempt this module-owned resource — its default names both groups, the
+README example above excludes `/aws/lambda/*`, and the function's group is bounded regardless. Neither group sets `skip_destroy`: a destroy of the stack
 (or a live test's teardown) removes them with their function. The functions'
 execution roles keep their `logs:CreateLogGroup` grant; Lambda does not need
 it while the group exists, and removing it belongs to the policy templates.

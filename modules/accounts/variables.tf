@@ -86,6 +86,12 @@ variable "ignored_ou_ids" {
   }
 }
 
+variable "filter_by_state" {
+  description = "Leave accounts whose state is not ACTIVE (PENDING_ACTIVATION, SUSPENDED, PENDING_CLOSURE, CLOSED) out of active_account_ids and active_account_ou_ids, so no downstream stack configures them; account_ids keeps them. The state is read from the account, so a plan that creates an account renders the two outputs as known after apply. When false (the default), every account stays a deployment target whatever its state; the check inactive_accounts_named names non-ACTIVE accounts either way."
+  type        = bool
+  default     = false
+}
+
 variable "organization_root_id" {
   description = "ID of the organization root (used for OU name resolution). Empty = auto-resolve via data source."
   type        = string
@@ -143,6 +149,132 @@ variable "management_account_alias" {
   validation {
     condition     = var.management_account_alias == "" || can(regex("^[a-z0-9](-?[a-z0-9])+$", var.management_account_alias)) && length(var.management_account_alias) >= 3 && length(var.management_account_alias) <= 63
     error_message = "management_account_alias must be empty or 3-63 characters of lowercase letters, digits and single hyphens, beginning and ending with a letter or digit — the IAM account alias rule."
+  }
+}
+
+# --- Account contacts ---
+# Written by the management account into every member account this module
+# creates, through the account_id parameter of the Account Management API.
+# That parameter is accepted only from the management account (or the
+# delegated administrator for Account Management) of an organization with all
+# features enabled and trusted access for the service principal
+# account.amazonaws.com; the organization module's
+# additional_aws_service_access_principals adds it. Lengths and patterns
+# below are the API's own, so a rejected value is named at plan time.
+
+variable "alternate_contacts" {
+  description = "Alternate contacts written into every account this module creates, keyed by contact type: BILLING, OPERATIONS or SECURITY. Each entry names the person or team AWS notifies on matters of that type (name 1-64 characters, title 1-50, email_address up to 254, phone_number up to 25 digits, spaces, parentheses, plus and hyphen). Needs trusted access for AWS Account Management (service principal account.amazonaws.com in the organization's service access list). Empty (the default) writes no alternate contact; an entry removed from the map is deleted from every account on the next apply."
+  type = map(object({
+    name          = string
+    title         = string
+    email_address = string
+    phone_number  = string
+  }))
+  default = {}
+
+  validation {
+    condition = alltrue([
+      for type, contact in var.alternate_contacts :
+      contains(["BILLING", "OPERATIONS", "SECURITY"], type)
+    ])
+    error_message = "alternate_contacts keys must be BILLING, OPERATIONS or SECURITY, the three alternate contact types AWS Account Management knows."
+  }
+
+  validation {
+    condition = alltrue([
+      for type, contact in var.alternate_contacts :
+      trimspace(contact.name) == contact.name && length(contact.name) >= 1 && length(contact.name) <= 64
+      && trimspace(contact.title) == contact.title && length(contact.title) >= 1 && length(contact.title) <= 50
+    ])
+    error_message = "Each alternate_contacts entry needs a name of 1-64 and a title of 1-50 characters, without leading or trailing whitespace (the AWS Account Management limits)."
+  }
+
+  validation {
+    condition = alltrue([
+      for type, contact in var.alternate_contacts :
+      length(contact.email_address) <= 254 && can(regex("^[A-Za-z0-9_+=.#|!&-]+@[A-Za-z0-9_.-]+[.][A-Za-z0-9_]+$", contact.email_address))
+    ])
+    error_message = "Each alternate_contacts email_address must be an address of the form name@domain.tld with at most 254 characters."
+  }
+
+  validation {
+    condition = alltrue([
+      for type, contact in var.alternate_contacts :
+      length(contact.phone_number) >= 1 && length(contact.phone_number) <= 25 && can(regex("^[0-9()+ -]+$", contact.phone_number))
+    ])
+    error_message = "Each alternate_contacts phone_number must be 1-25 characters of digits, spaces, parentheses, plus and hyphen (the AWS Account Management pattern)."
+  }
+}
+
+variable "primary_contact" {
+  description = "Primary contact (billing address) written into every account this module creates. Required fields: full_name (1-50 characters), phone_number (international format with leading +, up to 20 characters), address_line_1 (1-60), city (1-50), postal_code (1-20), country_code (ISO 3166 two-letter code, upper case); state_or_region is required for US, CA, GB, DE, JP, IN and BR. Optional: address_line_2, address_line_3, company_name, district_or_county, website_url. Needs trusted access for AWS Account Management (service principal account.amazonaws.com). null (the default) writes no primary contact; the management account's own primary contact is never touched. Removing the input leaves the information in the accounts as it is: AWS has no delete for a primary contact."
+  type = object({
+    full_name          = string
+    phone_number       = string
+    address_line_1     = string
+    address_line_2     = optional(string)
+    address_line_3     = optional(string)
+    city               = string
+    state_or_region    = optional(string)
+    district_or_county = optional(string)
+    postal_code        = string
+    country_code       = string
+    company_name       = optional(string)
+    website_url        = optional(string)
+  })
+  default = null
+
+  validation {
+    condition = alltrue([
+      for c in var.primary_contact == null ? [] : [var.primary_contact] :
+      trimspace(c.full_name) == c.full_name && length(c.full_name) >= 1 && length(c.full_name) <= 50
+      && trimspace(c.address_line_1) == c.address_line_1 && length(c.address_line_1) >= 1 && length(c.address_line_1) <= 60
+      && trimspace(c.city) == c.city && length(c.city) >= 1 && length(c.city) <= 50
+      && trimspace(c.postal_code) == c.postal_code && length(c.postal_code) >= 1 && length(c.postal_code) <= 20
+    ])
+    error_message = "primary_contact needs full_name (1-50 characters), address_line_1 (1-60), city (1-50) and postal_code (1-20), each without leading or trailing whitespace (the AWS Account Management limits)."
+  }
+
+  validation {
+    condition = alltrue([
+      for c in var.primary_contact == null ? [] : [var.primary_contact] :
+      alltrue([
+        for field, limit in {
+          address_line_2     = 60
+          address_line_3     = 60
+          company_name       = 50
+          district_or_county = 50
+          state_or_region    = 50
+          website_url        = 256
+        } :
+        c[field] == null || try(trimspace(c[field]) == c[field] && length(c[field]) >= 1 && length(c[field]) <= limit, false)
+      ])
+    ])
+    error_message = "Each optional primary_contact field that is set must be non-empty, without leading or trailing whitespace, and within its limit: address_line_2 and address_line_3 60 characters, company_name, district_or_county and state_or_region 50, website_url 256."
+  }
+
+  validation {
+    condition = alltrue([
+      for c in var.primary_contact == null ? [] : [var.primary_contact] :
+      length(c.phone_number) <= 20 && can(regex("^[+][0-9() -]+$", c.phone_number))
+    ])
+    error_message = "primary_contact phone_number must start with + followed by digits, spaces, parentheses and hyphens, at most 20 characters (the AWS Account Management pattern); the alternate contacts accept a number without the plus."
+  }
+
+  validation {
+    condition = alltrue([
+      for c in var.primary_contact == null ? [] : [var.primary_contact] :
+      can(regex("^[A-Z]{2}$", c.country_code))
+    ])
+    error_message = "primary_contact country_code must be the two-letter upper-case ISO 3166 code of the country, for example DE or US."
+  }
+
+  validation {
+    condition = alltrue([
+      for c in var.primary_contact == null ? [] : [var.primary_contact] :
+      !contains(["US", "CA", "GB", "DE", "JP", "IN", "BR"], c.country_code) || c.state_or_region != null
+    ])
+    error_message = "primary_contact state_or_region is required for an address in US, CA, GB, DE, JP, IN or BR (AWS Account Management rejects the request without it)."
   }
 }
 

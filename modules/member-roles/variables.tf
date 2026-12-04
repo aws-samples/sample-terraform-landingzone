@@ -76,3 +76,9 @@ variable "customer_managed_policies" {
   }))
   default = []
 }
+
+variable "create_config_service_linked_role" {
+  description = "Create the AWS Config service-linked role AWSServiceRoleForConfig in this account, the role the Config recorders reference. False (the default) plans nothing and leaves the role to the create-service-linked-role step of the getting-started guide. IAM refuses a second role with InvalidInput: import the existing role into the state before turning this on in an account that already has it."
+  type        = bool
+  default     = false
+}

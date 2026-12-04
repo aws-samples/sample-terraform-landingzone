@@ -99,6 +99,20 @@ variable "enable_backup_integration" {
   default     = false
 }
 
+variable "centralized_logging_kms_key_arn" {
+  description = "ARN of the customer-managed KMS key that encrypts the centralized logging of the landing zone (manifest field centralizedLogging.configurations.kmsKeyArn). Control Tower accepts a symmetric, single-Region key of the management account whose key policy admits AWS Config and CloudTrail; the logging module's key qualifies once its policy also names the Log Archive read-only role (control_tower_log_archive_role_arns), applied before this module. On an existing landing zone the field is an UpdateLandingZone operation that re-encrypts new objects only. Empty (the default) writes no kmsKeyArn and leaves the manifest as it is."
+  type        = string
+  default     = ""
+
+  # The pre-check of CreateLandingZone and UpdateLandingZone takes a key ARN;
+  # a key id or an alias ARN fails there, after the roles and the IAM wait,
+  # so the shape is rejected in the plan.
+  validation {
+    condition     = var.centralized_logging_kms_key_arn == "" || can(regex("^arn:[a-z0-9-]+:kms:[a-z0-9-]+:[0-9]{12}:key/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$", var.centralized_logging_kms_key_arn))
+    error_message = "centralized_logging_kms_key_arn must be empty or a KMS key ARN (arn:<partition>:kms:<region>:<account-id>:key/<key-id>) — not a key id and not an alias ARN."
+  }
+}
+
 # --- CT Controls ---
 
 variable "control_tower_controls" {
@@ -180,10 +194,10 @@ variable "ou_name_to_arn" {
   }
 }
 
-# --- CT OU Auto-Enrollment ---
+# --- CT OU Registration ---
 
 variable "auto_enroll_ous" {
-  description = "List of OU names to register for AWS Control Tower governance. Registration is documented via check block — the Terraform provider does not support OU registration as a native resource."
+  description = "List of OU names to register for AWS Control Tower governance. With register_ous_with_baseline the module registers them by enabling the AWSControlTowerBaseline on each OU (aws_controltower_baseline); without it the list stays a manual step that a check block reports."
   type        = list(string)
   default     = []
 
@@ -193,5 +207,48 @@ variable "auto_enroll_ous" {
       can(regex("^[a-zA-Z][a-zA-Z0-9 _-]*$", ou)) && length(ou) > 0
     ])
     error_message = "Each auto_enroll_ous entry must be a non-empty string starting with a letter, containing only alphanumeric characters, spaces, hyphens, and underscores."
+  }
+}
+
+variable "register_ous_with_baseline" {
+  description = "Register the OUs of auto_enroll_ous with Control Tower from this module: enables the AWSControlTowerBaseline on each of them (aws_controltower_baseline, the EnableBaseline API), the OU ARN resolved through ou_name_to_arn. Default false plans no baseline and leaves registration to the console or CLI, which the check block then reports. An OU already registered by hand is imported first (see the module README), otherwise EnableBaseline fails on the second registration."
+  type        = bool
+  default     = false
+
+  # aws_controltower_baseline.target_identifier takes an OU ARN, so with the
+  # toggle on every listed OU must resolve through ou_name_to_arn — a typo is
+  # rejected here instead of reaching the API as a target.
+  validation {
+    condition     = !var.register_ous_with_baseline || alltrue([for ou in var.auto_enroll_ous : contains(keys(var.ou_name_to_arn), ou)])
+    error_message = "With register_ous_with_baseline every auto_enroll_ous entry must be a key of ou_name_to_arn — the baseline target is the OU ARN."
+  }
+}
+
+variable "ou_baseline_version" {
+  description = "Version of the AWSControlTowerBaseline enabled on each registered OU; must be compatible with landing_zone_version (5.0 for landing zone 4.0, per the Control Tower baseline compatibility table). Read only when register_ous_with_baseline is on."
+  type        = string
+  default     = "5.0"
+
+  validation {
+    condition     = can(regex("^[0-9]+(\\.[0-9]+){0,2}$", var.ou_baseline_version))
+    error_message = "ou_baseline_version must be a dotted version number such as 5.0."
+  }
+}
+
+variable "identity_center_enabled_baseline_arn" {
+  description = "ARN of the IdentityCenterBaseline enabled on the landing zone (arn:<partition>:controltower:<region>:<account-id>:enabledbaseline/<id>; `aws controltower list-enabled-baselines` lists it once the landing zone uses IAM Identity Center). Passed as the IdentityCenterEnabledBaselineArn parameter of every OU baseline; required when register_ous_with_baseline and enable_identity_center are both on, left empty otherwise."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.identity_center_enabled_baseline_arn == "" || can(regex("^arn:[a-z0-9-]+:controltower:[a-z0-9-]+:[0-9]{12}:enabledbaseline/[A-Z0-9]+$", var.identity_center_enabled_baseline_arn))
+    error_message = "identity_center_enabled_baseline_arn must be empty or an enabled-baseline ARN (arn:<partition>:controltower:<region>:<account-id>:enabledbaseline/<id>)."
+  }
+
+  # EnableBaseline on a landing zone that uses IAM Identity Center refuses a
+  # request without this parameter; the plan says so before the apply does.
+  validation {
+    condition     = !var.register_ous_with_baseline || !var.enable_identity_center || var.identity_center_enabled_baseline_arn != ""
+    error_message = "identity_center_enabled_baseline_arn is required when register_ous_with_baseline and enable_identity_center are both on — the AWSControlTowerBaseline takes the enabled IdentityCenterBaseline as its IdentityCenterEnabledBaselineArn parameter."
   }
 }

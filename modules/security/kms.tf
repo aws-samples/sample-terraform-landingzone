@@ -163,7 +163,7 @@ resource "aws_kms_alias" "per_account_lambda" {
 # =============================================================================
 
 resource "aws_kms_key" "security_lambda_logs" {
-  count = local.macie_settings_managed || (var.enable_guardduty && var.guardduty_keep_malware_snapshots) ? 1 : 0
+  count = local.macie_settings_managed || (var.enable_guardduty && var.guardduty_keep_malware_snapshots) || local.resource_policy_shipped_function_count > 0 ? 1 : 0
 
   description             = "KMS key for this module's own Lambda execution log groups"
   enable_key_rotation     = true
@@ -178,7 +178,7 @@ resource "aws_kms_key" "security_lambda_logs" {
 }
 
 resource "aws_kms_alias" "security_lambda_logs" {
-  count = local.macie_settings_managed || (var.enable_guardduty && var.guardduty_keep_malware_snapshots) ? 1 : 0
+  count = local.macie_settings_managed || (var.enable_guardduty && var.guardduty_keep_malware_snapshots) || local.resource_policy_shipped_function_count > 0 ? 1 : 0
 
   name          = "alias/tlz/security/lambda-logs/kms"
   target_key_id = aws_kms_key.security_lambda_logs[0].key_id

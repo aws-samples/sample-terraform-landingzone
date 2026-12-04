@@ -126,7 +126,7 @@ service_control_policies = [
 ]
 ```
 
-Before attaching, check the target's quota headroom: AWS Organizations attaches at most 5 SCPs directly per target, and the organization module counts framework SCPs together with the quarantine and pipeline SCPs against that limit.
+Before attaching, check the target's quota headroom: AWS Organizations attaches at most 10 SCPs directly per target, and the organization module counts framework SCPs together with the quarantine and pipeline SCPs against that limit.
 
 ## Multi-Partition Handling (aws-eusc)
 

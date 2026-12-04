@@ -15,6 +15,8 @@ resource "aws_ec2_transit_gateway" "this" {
   vpn_ecmp_support                   = var.transit_gateway.vpn_ecmp_support
   multicast_support                  = var.transit_gateway.multicast_support
   security_group_referencing_support = var.transit_gateway.security_group_referencing_support
+  # null reads the gateway's own setting back and plans no change.
+  encryption_support = var.transit_gateway.encryption_support
 
   # IPv4 and IPv6 CIDR blocks assigned to the gateway; empty writes nothing.
   transit_gateway_cidr_blocks = length(var.transit_gateway.cidr_blocks) > 0 ? var.transit_gateway.cidr_blocks : null
@@ -384,6 +386,83 @@ resource "aws_ec2_transit_gateway_connect_peer" "this" {
   tags = {
     Name = each.key
   }
+}
+
+# =============================================================================
+# VPN and Connect Attachments — TGW Route Table Wiring
+# =============================================================================
+
+locals {
+  # "attachment_name.route_table_name" → wiring definition, per direction and
+  # per attachment kind. The attachment IDs are known after apply, so the maps
+  # key on names, as the Direct Connect wiring does. A VPN connection on a
+  # virtual private gateway has no Transit Gateway attachment; variables.tf
+  # refuses the lists on such an entry.
+  vpn_rt_association_map = var.transit_gateway.enabled ? merge([
+    for cgw in var.customer_gateways : {
+      for rt in cgw.route_table_associations : "${cgw.name}.${rt}" => {
+        attachment_name  = cgw.name
+        route_table_name = rt
+      }
+    }
+    if cgw.vpc_name == null
+  ]...) : {}
+
+  vpn_rt_propagation_map = var.transit_gateway.enabled ? merge([
+    for cgw in var.customer_gateways : {
+      for rt in cgw.route_table_propagations : "${cgw.name}.${rt}" => {
+        attachment_name  = cgw.name
+        route_table_name = rt
+      }
+    }
+    if cgw.vpc_name == null
+  ]...) : {}
+
+  connect_rt_association_map = var.transit_gateway.enabled ? merge([
+    for ca in var.tgw_connect_attachments : {
+      for rt in ca.route_table_associations : "${ca.name}.${rt}" => {
+        attachment_name  = ca.name
+        route_table_name = rt
+      }
+    }
+  ]...) : {}
+
+  connect_rt_propagation_map = var.transit_gateway.enabled ? merge([
+    for ca in var.tgw_connect_attachments : {
+      for rt in ca.route_table_propagations : "${ca.name}.${rt}" => {
+        attachment_name  = ca.name
+        route_table_name = rt
+      }
+    }
+  ]...) : {}
+}
+
+resource "aws_ec2_transit_gateway_route_table_association" "vpn" {
+  for_each = local.vpn_rt_association_map
+
+  transit_gateway_attachment_id  = aws_vpn_connection.this[each.value.attachment_name].transit_gateway_attachment_id
+  transit_gateway_route_table_id = aws_ec2_transit_gateway_route_table.this[each.value.route_table_name].id
+}
+
+resource "aws_ec2_transit_gateway_route_table_propagation" "vpn" {
+  for_each = local.vpn_rt_propagation_map
+
+  transit_gateway_attachment_id  = aws_vpn_connection.this[each.value.attachment_name].transit_gateway_attachment_id
+  transit_gateway_route_table_id = aws_ec2_transit_gateway_route_table.this[each.value.route_table_name].id
+}
+
+resource "aws_ec2_transit_gateway_route_table_association" "connect" {
+  for_each = local.connect_rt_association_map
+
+  transit_gateway_attachment_id  = aws_ec2_transit_gateway_connect.this[each.value.attachment_name].id
+  transit_gateway_route_table_id = aws_ec2_transit_gateway_route_table.this[each.value.route_table_name].id
+}
+
+resource "aws_ec2_transit_gateway_route_table_propagation" "connect" {
+  for_each = local.connect_rt_propagation_map
+
+  transit_gateway_attachment_id  = aws_ec2_transit_gateway_connect.this[each.value.attachment_name].id
+  transit_gateway_route_table_id = aws_ec2_transit_gateway_route_table.this[each.value.route_table_name].id
 }
 
 # =============================================================================

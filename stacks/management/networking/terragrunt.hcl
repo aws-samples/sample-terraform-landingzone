@@ -209,4 +209,8 @@ inputs = {
   # a recipient account's networking stack sets both from its configuration.
   enable_shared_subnet_tagging = try(local.common.locals.enable_shared_subnet_tagging, false)
   shared_subnet_tags           = try(local.common.locals.shared_subnet_tags, [])
+  # Central endpoint zones named after the service's own private DNS name.
+  # false (the module default) keeps today's zone names, so no deployed zone
+  # is replaced.
+  endpoint_zone_name_map_enabled = try(local.common.locals.endpoint_zone_name_map_enabled, false)
 }

@@ -9,6 +9,10 @@
 locals {
   arn_prefix = "arn:${var.partition}"
 
+  # DNS suffix of a service principal, by partition. The module reads no data
+  # source (see above), so the suffix follows var.partition.
+  dns_suffix = var.partition == "aws-eusc" ? "amazonaws.eu" : "amazonaws.com"
+
   # The names a deployment target may use for this account: its name, its ID,
   # the name of the OU it sits in and the names of that OU's ancestors (an OU
   # target reaches the accounts of its nested OUs, as an organization policy
@@ -130,4 +134,16 @@ resource "aws_iam_instance_profile" "this" {
 
   name = each.value.name
   role = aws_iam_role.this[each.key].name
+}
+
+# The AWS Config recorders reference the service-linked role
+# AWSServiceRoleForConfig in every account, and IAM creates it only on
+# request. The role is account-wide and takes nothing but the service name,
+# so it does not follow deployment_targets: the toggle alone decides. IAM
+# refuses a second one with InvalidInput ("has been taken"); import the
+# existing role before turning the toggle on in an account that has it.
+resource "aws_iam_service_linked_role" "config" {
+  count = var.create_config_service_linked_role ? 1 : 0
+
+  aws_service_name = "config.${local.dns_suffix}"
 }

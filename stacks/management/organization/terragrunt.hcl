@@ -75,6 +75,10 @@ inputs = {
 
   # Principals whose SCP changes the auto-revert function leaves alone.
   scp_revert_exempt_principal_arns = try(local.common.locals.scp_revert_exempt_principal_arns, [])
+  # What the detection does with an AttachPolicy call made outside this
+  # configuration: none (the module default) leaves the event pattern as it
+  # is; report and detach need enable_scp_revert_detection.
+  scp_revert_attach_policy_action = try(local.common.locals.scp_revert_attach_policy_action, "none")
 
   # Quarantine SCP: content and targets come from env/common.hcl through the
   # loader. The module fallback reads the same document
@@ -101,6 +105,22 @@ inputs = {
 
   enable_account_move_automation  = try(local.common.locals.enable_account_move_automation, false)
   account_move_log_retention_days = try(local.common.locals.account_move_log_retention_days, 90)
+  # What the account move function does with an account created or moved
+  # outside this configuration: log (the module default) writes the event and
+  # changes nothing; report and enforce need enable_account_move_automation and
+  # quarantine_ou_name.
+  account_move_action = try(local.common.locals.account_move_action, "log")
+  # The declared accounts for report and enforce: e-mail address to the name of
+  # the declared OU, derived from the accounts list of env/common.hcl with the
+  # two rules of the accounts module and configurations/ou-membership.hcl (a
+  # path such as "Workloads/Dev" names its last segment; an entry placed by
+  # organizational_unit_id alone has no OU name and is left out). With log the
+  # module ignores the map; without an accounts list it is {}, the module default.
+  declared_account_ous = {
+    for account in try(local.common.locals.accounts, []) :
+    account.email => element(split("/", account.organizational_unit_name), length(split("/", account.organizational_unit_name)) - 1)
+    if try(account.organizational_unit_name, null) != null
+  }
 
   # Organization resource: service access principals and feature set
   feature_set = try(local.common.locals.feature_set, "ALL")
@@ -144,5 +164,10 @@ inputs = {
     # own for it). The loader's OR-merged value keeps a framework able
     # to switch the capability on.
     local.compliance.locals.enable_central_root_management ? "iam.${local.suffix}" : "",
+    # AWS Account Management writes the alternate and primary contacts the
+    # accounts stack passes (alternate_contacts, primary_contact). Trusted
+    # access is needed only while one of the two keys is set; without them the
+    # entry renders "" and the list stays as it is.
+    length(try(local.common.locals.alternate_contacts, {})) > 0 || try(local.common.locals.primary_contact, null) != null ? "account.${local.suffix}" : "",
   ]), local.compliance.locals.additional_aws_service_access_principals))
 }

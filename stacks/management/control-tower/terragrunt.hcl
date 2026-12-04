@@ -48,6 +48,15 @@ inputs = {
   enable_organization_trail = try(local.common.locals.enable_organization_trail, true)
   auto_enroll_ous           = try(local.common.locals.auto_enroll_ous, [])
 
+  # OU registration from code and the landing zone's logging key. The
+  # fallbacks are the module defaults: no baseline is enabled and the manifest
+  # keeps no kmsKeyArn until env/common.hcl sets the keys, so a deployment
+  # without them plans no change.
+  register_ous_with_baseline           = try(local.common.locals.register_ous_with_baseline, false)
+  ou_baseline_version                  = try(local.common.locals.ou_baseline_version, "5.0")
+  identity_center_enabled_baseline_arn = try(local.common.locals.identity_center_enabled_baseline_arn, "")
+  centralized_logging_kms_key_arn      = try(local.common.locals.centralized_logging_kms_key_arn, "")
+
   # Without these three inputs Control Tower would keep the two module defaults
   # of 365 days while the rest of the landing zone follows the merged log
   # retention — a contradiction in the compliance view.

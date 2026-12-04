@@ -69,4 +69,17 @@ inputs = {
   is_eusc                = local.common.locals.partition == "aws-eusc"
 
   password_policy = local.compliance.locals.password_policy
+
+  # Account-level defaults of this region in the Audit account (IMDSv2 as the
+  # instance default, AMI public sharing block, VPC Block Public Access), the
+  # same key stacks/management/security passes. The fallback is the module
+  # default with every switch off, so the entry creates nothing on its own.
+  account_defaults = try(local.common.locals.account_defaults, {
+    imdsv2_required         = false
+    ami_block_public_access = false
+    vpc_block_public_access = {
+      enabled = false
+      mode    = "block-bidirectional"
+    }
+  })
 }
