@@ -248,6 +248,17 @@ run "default_configuration" {
     error_message = "Both accounts must be created."
   }
 
+  # CloseAccount leaves an account ACTIVE for longer than the provider's default
+  # delete wait of 10 minutes (measured: SUSPENDED within 11 minutes of the
+  # call); the destroy waits 20 minutes so that a closed account is seen
+  # SUSPENDED instead of failing the run after the close was issued.
+  assert {
+    condition = alltrue([
+      for a in aws_organizations_account.this : a.timeouts.delete == "20m"
+    ])
+    error_message = "Every account must wait 20m for SUSPENDED on delete — the provider default of 10m ended before the close completed."
+  }
+
   # OU name is resolved through ou_name_to_id
   assert {
     condition     = aws_organizations_account.this["workload-a@example.com"].parent_id == "ou-abc1-11111111"
@@ -722,6 +733,56 @@ run "invalid_iam_user_access_to_billing_rejected" {
   }
 
   expect_failures = [var.accounts]
+}
+
+# The module writes description as the Description tag of the account, and
+# AWS Organizations accepts tag keys and values only from
+# ^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$ (letters, separators, digits and _ . : / = + - @).
+# A comma, a parenthesis or an apostrophe is refused by CreateAccount with
+# InvalidInputException; the module refuses it at plan time instead.
+run "account_description_outside_tag_pattern_rejected" {
+  command = plan
+
+  variables {
+    accounts = [
+      {
+        name                     = "BadDescription"
+        email                    = "bad-description@example.com"
+        organizational_unit_name = "Workloads"
+        description              = "Workload account, owned by the platform team"
+      },
+    ]
+  }
+
+  expect_failures = [var.accounts]
+}
+
+run "account_tag_value_outside_tag_pattern_rejected" {
+  command = plan
+
+  variables {
+    accounts = [
+      {
+        name                     = "BadTag"
+        email                    = "bad-tag@example.com"
+        organizational_unit_name = "Workloads"
+        tags                     = { Owner = "Platform team (EMEA)" }
+      },
+    ]
+  }
+
+  expect_failures = [var.accounts]
+}
+
+run "default_tag_key_outside_tag_pattern_rejected" {
+  command = plan
+
+  variables {
+    accounts     = []
+    default_tags = { "Cost Center, EMEA" = "1234" }
+  }
+
+  expect_failures = [var.default_tags]
 }
 
 run "invalid_ou_name_to_id_rejected" {

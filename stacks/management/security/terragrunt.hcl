@@ -86,6 +86,9 @@ inputs = {
   enable_macie           = local.compliance.locals.filtered_enable_macie
   enable_access_analyzer = local.compliance.locals.enable_access_analyzer
   enable_detective       = try(local.common.locals.enable_detective, false)
+  # Inspector designation of the Audit account; the organization stack does
+  # not derive its trusted access from this key (env/common.hcl.example).
+  enable_inspector       = try(local.common.locals.enable_inspector, false)
   enable_audit_manager   = try(local.common.locals.enable_audit_manager, false)
   is_eusc                = local.common.locals.partition == "aws-eusc"
   security_hub_standards = local.effective_security_hub_standards

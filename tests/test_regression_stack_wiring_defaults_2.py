@@ -22,12 +22,22 @@ the derived map changes no plan. The pin compares the rendered map with the
 The two Audit-account units exclude themselves while the Audit account id is
 unknown, so the staged env/accounts.hcl names the documented placeholder id
 before they are rendered.
+
+The bootstrap stack's ``deletion_protection_enabled`` (deletion protection of
+the DynamoDB lock table) is wired like the others, so its fallback is compared
+with the module default; one more pin sets the key to ``true`` in
+env/common.hcl and reads it back from the module input -- so a configured
+protection is not lost on the way.
 """
 
 import re
 
 from test_regression_stack_wiring_defaults import REPO, _default_text, _render, _stage
-from test_regression_stack_wiring_defaults import pytestmark as needs_terragrunt  # noqa: F401
+from test_regression_stack_wiring_defaults import pytestmark as needs_terragrunt
+
+# pytest reads the module attribute named `pytestmark`; an import under another
+# name applies nothing, so the skip mark is bound here under its own name.
+pytestmark = needs_terragrunt
 
 # (module, input) -> stack unit that passes it from env/common.hcl
 WIRED = {
@@ -36,11 +46,16 @@ WIRED = {
     ("security", "resource_policy_evaluator_log_retention_days"): "stacks/management/security",
     ("security", "account_defaults"): "stacks/audit/security-config",
     ("security-org-config", "selective_coverage_enabled"): "stacks/audit/security-org-config",
+    ("security-org-config", "adopt_existing_guardduty_detector"): "stacks/audit/security-org-config",
+    ("security-org-config", "adopt_existing_security_hub"): "stacks/audit/security-org-config",
+    ("bootstrap", "deletion_protection_enabled"): "stacks/management/bootstrap",
 }
 ORGANIZATION = "stacks/management/organization"
 ACCOUNTS = "stacks/management/accounts"
 DECLARED = "declared_account_ous"
 AUDIT_PLACEHOLDER_ID = "444455556666"
+BOOTSTRAP = "stacks/management/bootstrap"
+LOCK_PROTECTION = "deletion_protection_enabled"
 
 
 def _stage_with_audit_account(tmp_path):
@@ -116,3 +131,13 @@ def test_regression_declared_account_ous_follow_the_accounts_list(tmp_path):
     assert inputs[DECLARED] == expected, (
         "%s: %s must map each declared account's e-mail to the leaf name of its organizational_unit_name "
         "(the accounts list of env/common.hcl): got %r, expected %r" % (ORGANIZATION, DECLARED, inputs[DECLARED], expected))
+
+
+def test_regression_bootstrap_lock_table_protection_set_in_common_hcl_reaches_the_module(tmp_path):
+    # The try() read and the fallback (the module default, false) are pinned by
+    # the two WIRED tests above; this one proves the configured value gets through.
+    root, env = _stage(tmp_path, "%s = true" % LOCK_PROTECTION)
+    with_key = _render(root / BOOTSTRAP, env)
+    assert with_key.get(LOCK_PROTECTION) is True, (
+        "%s: %s = true in env/common.hcl must reach the module input, got %r" % (
+            BOOTSTRAP, LOCK_PROTECTION, with_key.get(LOCK_PROTECTION)))

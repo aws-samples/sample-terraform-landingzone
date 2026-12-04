@@ -92,6 +92,12 @@ resource "aws_dynamodb_table" "lock" {
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "LockID"
 
+  # Deletion protection is a switch, not a prevent_destroy lifecycle rule:
+  # DynamoDB refuses DeleteTable while it is on, and the operator turns it off
+  # by applying the switch off before a destroy. prevent_destroy would stop
+  # that destroy too, with no way back short of editing the module.
+  deletion_protection_enabled = var.deletion_protection_enabled
+
   attribute {
     name = "LockID"
     type = "S"

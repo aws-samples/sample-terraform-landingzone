@@ -67,6 +67,7 @@ run "all_services_disabled" {
     enable_security_hub = false
     enable_macie        = false
     enable_detective    = false
+    enable_inspector    = false
   }
 
   # GuardDuty
@@ -147,6 +148,12 @@ run "all_services_disabled" {
   assert {
     condition     = length(aws_detective_organization_configuration.this) == 0
     error_message = "No Detective org config must be created when disabled."
+  }
+
+  # Inspector — the designation lives in modules/security as well.
+  assert {
+    condition     = length(aws_inspector2_enabler.this) == 0 && length(aws_inspector2_organization_configuration.this) == 0
+    error_message = "No Inspector enabler or org configuration must be created when disabled."
   }
 
   # Outputs
@@ -588,6 +595,16 @@ run "regression_security_hub_standards_are_subscribed" {
   assert {
     condition     = contains(keys(aws_securityhub_standards_subscription.this), "cis-aws-foundations-benchmark/v/1.4.0")
     error_message = "Each enabled standard must be addressable by its arn_suffix key."
+  }
+
+  # On a hub enabled moments earlier, a standard stays PENDING for longer than
+  # the provider's default create wait of 3 minutes (measured: READY within
+  # 4 minutes of the hub); the subscription waits 15 minutes.
+  assert {
+    condition = alltrue([
+      for s in aws_securityhub_standards_subscription.this : s.timeouts.create == "15m"
+    ])
+    error_message = "Every standards subscription must wait 15m for READY — the provider default of 3m is too short on a hub enabled in the same run."
   }
 }
 
@@ -1245,4 +1262,261 @@ run "selective_target_id_malformed_rejected" {
   }
 
   expect_failures = [var.guardduty_deployment_targets]
+}
+
+# -----------------------------------------------------------------------------
+# Inspector: the administrator enables the scan types and auto-enables them
+# -----------------------------------------------------------------------------
+# Off by default — the default-configuration and toggle-off scenarios above pin
+# the empty plan. On, the enabler activates the chosen scan types in this
+# account and the organization configuration auto-enables the same types for
+# the accounts that join the organization.
+run "inspector_enables_the_default_scan_types" {
+  command = plan
+
+  variables {
+    enable_inspector = true
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_inspector2_enabler.this) == 1,
+      aws_inspector2_enabler.this[0].account_ids == toset(["123456789012"]),
+      aws_inspector2_enabler.this[0].resource_types == toset(["EC2", "ECR"]),
+    ])
+    error_message = "The default scan types EC2 and ECR must be enabled in the administrator account only. Got: ${join(", ", try(sort(aws_inspector2_enabler.this[0].resource_types), []))}"
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_inspector2_organization_configuration.this) == 1,
+      aws_inspector2_organization_configuration.this[0].auto_enable[0].ec2 == true,
+      aws_inspector2_organization_configuration.this[0].auto_enable[0].ecr == true,
+      aws_inspector2_organization_configuration.this[0].auto_enable[0].lambda == false,
+      aws_inspector2_organization_configuration.this[0].auto_enable[0].lambda_code == false,
+    ])
+    error_message = "The organization auto-enable must follow the same scan types as the enabler: EC2 and ECR on, Lambda off."
+  }
+}
+
+run "inspector_scan_types_reach_both_resources" {
+  command = plan
+
+  variables {
+    enable_inspector = true
+    inspector_scan_types = {
+      ec2         = false
+      ecr         = true
+      lambda      = true
+      lambda_code = true
+    }
+  }
+
+  assert {
+    condition     = aws_inspector2_enabler.this[0].resource_types == toset(["ECR", "LAMBDA", "LAMBDA_CODE"])
+    error_message = "The enabler must carry exactly the scan types switched on. Got: ${join(", ", sort(aws_inspector2_enabler.this[0].resource_types))}"
+  }
+
+  assert {
+    condition = alltrue([
+      aws_inspector2_organization_configuration.this[0].auto_enable[0].ec2 == false,
+      aws_inspector2_organization_configuration.this[0].auto_enable[0].ecr == true,
+      aws_inspector2_organization_configuration.this[0].auto_enable[0].lambda == true,
+      aws_inspector2_organization_configuration.this[0].auto_enable[0].lambda_code == true,
+    ])
+    error_message = "The organization auto-enable must mirror inspector_scan_types."
+  }
+}
+
+# Inspector refuses an activation without a scan type and Lambda code scanning
+# without Lambda standard scanning at apply time; both are refused at plan time.
+run "inspector_without_scan_types_rejected" {
+  command = plan
+
+  variables {
+    enable_inspector = true
+    inspector_scan_types = {
+      ec2 = false
+      ecr = false
+    }
+  }
+
+  expect_failures = [var.inspector_scan_types]
+}
+
+run "inspector_lambda_code_without_lambda_rejected" {
+  command = plan
+
+  variables {
+    enable_inspector = true
+    inspector_scan_types = {
+      lambda      = false
+      lambda_code = true
+    }
+  }
+
+  expect_failures = [var.inspector_scan_types]
+}
+
+# The scan types alone change nothing while the toggle is off.
+run "inspector_scan_types_without_the_toggle_plan_nothing" {
+  command = plan
+
+  variables {
+    inspector_scan_types = {
+      lambda = true
+    }
+  }
+
+  assert {
+    condition     = length(aws_inspector2_enabler.this) == 0 && length(aws_inspector2_organization_configuration.this) == 0
+    error_message = "Without enable_inspector the scan types create nothing."
+  }
+}
+
+# -----------------------------------------------------------------------------
+# Scenario 9: the detector and the hub the designation created are adopted
+# -----------------------------------------------------------------------------
+# When the management account designates this account as the GuardDuty and
+# Security Hub organization administrator, AWS enables both services here at
+# once: a detector and a hub subscription exist before this module runs, and
+# CreateDetector / EnableSecurityHub are refused ("a detector already exists",
+# "Account is already subscribed"). With the two adopt_existing_* switches the
+# module reads the detector and attaches everything to it, and creates no hub.
+run "adopt_existing_detector_and_hub_create_neither" {
+  command = plan
+
+  variables {
+    enable_guardduty                  = true
+    enable_security_hub               = true
+    adopt_existing_guardduty_detector = true
+    adopt_existing_security_hub       = true
+    security_hub_standards            = ["aws-foundational-security-best-practices/v/1.0.0"]
+    central_log_bucket_name           = "central-logs-example"
+    guardduty_export_kms_key_arn      = "arn:aws:kms:us-east-1:111111111111:key/11111111-2222-3333-4444-aaaabbbbcccc"
+    guardduty_export_frequency        = "SIX_HOURS"
+  }
+
+  override_data {
+    target = data.aws_guardduty_detector.existing[0]
+    values = {
+      id                           = "12abc34d567e8fa901bc2d34e56789f0"
+      finding_publishing_frequency = "SIX_HOURS"
+    }
+  }
+
+  assert {
+    condition     = length(aws_guardduty_detector.this) == 0 && length(data.aws_guardduty_detector.existing) == 1
+    error_message = "With adopt_existing_guardduty_detector the module reads the account's detector and creates none."
+  }
+
+  assert {
+    condition = alltrue([
+      aws_guardduty_detector_feature.s3_protection[0].detector_id == "12abc34d567e8fa901bc2d34e56789f0",
+      aws_guardduty_detector_feature.eks_audit_logs[0].detector_id == "12abc34d567e8fa901bc2d34e56789f0",
+      aws_guardduty_detector_feature.eks_runtime_monitoring[0].detector_id == "12abc34d567e8fa901bc2d34e56789f0",
+      aws_guardduty_detector_feature.ebs_malware_protection[0].detector_id == "12abc34d567e8fa901bc2d34e56789f0",
+      aws_guardduty_detector_feature.rds_protection[0].detector_id == "12abc34d567e8fa901bc2d34e56789f0",
+      aws_guardduty_detector_feature.lambda_protection[0].detector_id == "12abc34d567e8fa901bc2d34e56789f0",
+      aws_guardduty_organization_configuration.this[0].detector_id == "12abc34d567e8fa901bc2d34e56789f0",
+      aws_guardduty_organization_configuration_feature.this["S3_DATA_EVENTS"].detector_id == "12abc34d567e8fa901bc2d34e56789f0",
+      aws_guardduty_organization_configuration_feature.eks_runtime_monitoring[0].detector_id == "12abc34d567e8fa901bc2d34e56789f0",
+      aws_guardduty_publishing_destination.this[0].detector_id == "12abc34d567e8fa901bc2d34e56789f0",
+    ])
+    error_message = "Every feature, the organization configuration and the export must attach to the adopted detector's id."
+  }
+
+  assert {
+    condition     = output.guardduty_detector_id == "12abc34d567e8fa901bc2d34e56789f0"
+    error_message = "guardduty_detector_id must report the adopted detector."
+  }
+
+  assert {
+    condition     = length(aws_securityhub_account.this) == 0
+    error_message = "With adopt_existing_security_hub no EnableSecurityHub call is planned — the hub the designation created stays as it is."
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_securityhub_organization_configuration.this) == 1,
+      length(aws_securityhub_standards_subscription.this) == 1,
+    ])
+    error_message = "The organization configuration and the standards are still configured on the adopted hub."
+  }
+}
+
+# The adopted detector keeps its own publishing frequency: the module cannot
+# set it without owning the detector, so a differing guardduty_export_frequency
+# is reported instead of silently ignored.
+run "adopted_detector_frequency_mismatch_is_reported" {
+  command = plan
+
+  variables {
+    enable_guardduty                  = true
+    adopt_existing_guardduty_detector = true
+    guardduty_export_frequency        = "FIFTEEN_MINUTES"
+  }
+
+  override_data {
+    target = data.aws_guardduty_detector.existing[0]
+    values = {
+      id                           = "12abc34d567e8fa901bc2d34e56789f0"
+      finding_publishing_frequency = "SIX_HOURS"
+    }
+  }
+
+  expect_failures = [
+    check.adopted_guardduty_detector_frequency,
+  ]
+
+  assert {
+    condition     = length(aws_guardduty_detector.this) == 0
+    error_message = "The mismatch is reported, not fixed by creating a second detector."
+  }
+}
+
+# The default path is unchanged: without the switches the module creates the
+# detector and the hub and reads nothing.
+run "regression_default_path_creates_detector_and_hub" {
+  command = plan
+
+  variables {
+    enable_guardduty    = true
+    enable_security_hub = true
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_guardduty_detector.this) == 1,
+      length(data.aws_guardduty_detector.existing) == 0,
+      length(aws_securityhub_account.this) == 1,
+    ])
+    error_message = "Without adopt_existing_* the detector and the hub are created as before, and no detector is read."
+  }
+
+  assert {
+    condition     = length(aws_guardduty_member.this) == 0
+    error_message = "Without selective coverage no member is planned; the empty map is known before any read."
+  }
+}
+
+# The switches read nothing while their service is off.
+run "adopt_switches_without_the_services_read_nothing" {
+  command = plan
+
+  variables {
+    enable_guardduty                  = false
+    enable_security_hub               = false
+    adopt_existing_guardduty_detector = true
+    adopt_existing_security_hub       = true
+  }
+
+  assert {
+    condition = alltrue([
+      length(data.aws_guardduty_detector.existing) == 0,
+      length(aws_guardduty_detector.this) == 0,
+      length(aws_securityhub_account.this) == 0,
+    ])
+    error_message = "With the services off the adopt switches read and create nothing."
+  }
 }

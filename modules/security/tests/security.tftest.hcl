@@ -79,6 +79,7 @@ run "all_toggles_off_no_resources" {
     enable_macie                           = false
     enable_access_analyzer                 = false
     enable_detective                       = false
+    enable_inspector                       = false
     enable_audit_manager                   = false
     enable_audit_manager_bucket            = false
     enable_ebs_default_encryption          = false
@@ -172,6 +173,8 @@ run "all_toggles_off_no_resources" {
       length(aws_organizations_delegated_administrator.access_analyzer) == 0,
       length(aws_organizations_delegated_administrator.detective) == 0,
       length(aws_detective_organization_admin_account.this) == 0,
+      length(aws_organizations_delegated_administrator.inspector) == 0,
+      length(aws_inspector2_delegated_admin_account.this) == 0,
       length(aws_organizations_delegated_administrator.audit_manager) == 0,
     ])
     error_message = "No delegated administrator registrations must be created when all services are disabled."
@@ -426,8 +429,10 @@ run "audit_account_missing_warning" {
     audit_account_id            = ""
     root_credentials_management = false
     allow_root_sessions         = false
-    # Detective defaults to off; on here so its guard is exercised, not vacuous.
+    # Detective and Inspector default to off; on here so their guards are
+    # exercised, not vacuous.
     enable_detective = true
+    enable_inspector = true
   }
 
   expect_failures = [
@@ -440,9 +445,11 @@ run "audit_account_missing_warning" {
       length(aws_organizations_delegated_administrator.securityhub) == 0,
       length(aws_organizations_delegated_administrator.access_analyzer) == 0,
       length(aws_organizations_delegated_administrator.detective) == 0,
+      length(aws_organizations_delegated_administrator.inspector) == 0,
       length(aws_guardduty_organization_admin_account.this) == 0,
       length(aws_securityhub_organization_admin_account.this) == 0,
       length(aws_detective_organization_admin_account.this) == 0,
+      length(aws_inspector2_delegated_admin_account.this) == 0,
     ])
     error_message = "No delegated administrator must be registered or designated without an audit account ID — the API rejects admin_account_id = \"\"."
   }
@@ -530,6 +537,8 @@ run "custom_configuration_services" {
   # export runs here beside a designated administrator, which the module
   # reports as well.
   expect_failures = [
+    # Macie on without macie_automated_discovery: the unmanaged discovery is reported.
+    check.macie_automated_discovery_unmanaged,
     check.audit_manager_reports_destination_provider_limitation,
     check.audit_manager_maintenance_mode,
     check.finding_consumers_in_administrator,
@@ -608,6 +617,17 @@ run "custom_configuration_services" {
   assert {
     condition     = length(aws_securityhub_standards_subscription.config) == 1
     error_message = "Per-standard configuration entries must create their own subscription."
+  }
+
+  # On a hub enabled moments earlier, a standard stays PENDING for longer than
+  # the provider's default create wait of 3 minutes (measured: READY within
+  # 4 minutes of the hub); both subscription resources wait 15 minutes.
+  assert {
+    condition = alltrue(concat(
+      [for s in aws_securityhub_standards_subscription.this : s.timeouts.create == "15m"],
+      [for s in aws_securityhub_standards_subscription.config : s.timeouts.create == "15m"],
+    ))
+    error_message = "Every standards subscription must wait 15m for READY — the provider default of 3m is too short on a hub enabled in the same run."
   }
 
   assert {
@@ -1263,6 +1283,8 @@ run "regression_singleton_services_planned_once" {
   }
 
   expect_failures = [
+    # Macie on without macie_automated_discovery: the unmanaged discovery is reported.
+    check.macie_automated_discovery_unmanaged,
     check.audit_manager_reports_destination_provider_limitation,
     check.audit_manager_maintenance_mode,
   ]
@@ -1592,9 +1614,45 @@ run "regression_guardduty_protection_plans_follow_toggles" {
     error_message = "EBS malware protection has no toggle in this module and must stay ENABLED."
   }
 
+  # AWS reports the EKS_ADDON_MANAGEMENT sub-configuration as DISABLED for a
+  # disabled feature. A configuration that leaves the block out therefore
+  # differs from the refreshed state on every plan ("- additional_configuration
+  # { name = EKS_ADDON_MANAGEMENT -> null, status = DISABLED -> null }"), and
+  # every apply changes nothing. The block is submitted as DISABLED instead.
   assert {
-    condition     = length(aws_guardduty_detector_feature.eks_runtime_monitoring[0].additional_configuration) == 0
-    error_message = "With runtime monitoring off there is nothing to manage, so no EKS_ADDON_MANAGEMENT sub-configuration must be submitted."
+    condition = alltrue([
+      length(aws_guardduty_detector_feature.eks_runtime_monitoring[0].additional_configuration) == 1,
+      one(aws_guardduty_detector_feature.eks_runtime_monitoring[0].additional_configuration).name == "EKS_ADDON_MANAGEMENT",
+      one(aws_guardduty_detector_feature.eks_runtime_monitoring[0].additional_configuration).status == "DISABLED",
+    ])
+    error_message = "With runtime monitoring off the EKS_ADDON_MANAGEMENT sub-configuration must be submitted as DISABLED — the value AWS reports — or every plan shows the block being removed."
+  }
+}
+
+# -----------------------------------------------------------------------------
+# Scenario 5j2: the agent add-on cannot be on while runtime monitoring is off
+# -----------------------------------------------------------------------------
+# AWS accepts EKS_ADDON_MANAGEMENT = ENABLED only on an enabled feature and
+# drops it silently otherwise — the state then reads DISABLED and the plan
+# would differ again. guardduty_eks_manage_agent = true with the feature off
+# is therefore submitted as DISABLED.
+run "regression_guardduty_eks_addon_management_off_with_the_feature" {
+  command = plan
+
+  variables {
+    audit_account_id                 = "222222222222"
+    root_credentials_management      = false
+    allow_root_sessions              = false
+    guardduty_eks_runtime_monitoring = false
+    guardduty_eks_manage_agent       = true
+  }
+
+  assert {
+    condition = alltrue([
+      aws_guardduty_detector_feature.eks_runtime_monitoring[0].status == "DISABLED",
+      one(aws_guardduty_detector_feature.eks_runtime_monitoring[0].additional_configuration).status == "DISABLED",
+    ])
+    error_message = "With runtime monitoring off the add-on is submitted as DISABLED whatever guardduty_eks_manage_agent says — AWS drops an ENABLED add-on of a disabled feature, and the plan would differ again."
   }
 }
 
@@ -1866,6 +1924,8 @@ run "regression_export_features_without_central_log_bucket_are_reported" {
   }
 
   expect_failures = [
+    # Macie on without macie_automated_discovery: the unmanaged discovery is reported.
+    check.macie_automated_discovery_unmanaged,
     check.central_log_bucket_configured,
   ]
 }
@@ -1900,6 +1960,8 @@ run "regression_export_features_with_central_log_bucket_raise_no_bucket_guard" {
   }
 
   expect_failures = [
+    # Macie on without macie_automated_discovery: the unmanaged discovery is reported.
+    check.macie_automated_discovery_unmanaged,
     check.finding_consumers_in_administrator,
   ]
 }
@@ -2045,6 +2107,8 @@ run "regression_security_hub_and_macie_region_exclusions_are_reported" {
   }
 
   expect_failures = [
+    # Macie on without macie_automated_discovery: the unmanaged discovery is reported.
+    check.macie_automated_discovery_unmanaged,
     check.security_hub_excluded_region_check,
     check.macie_excluded_region_check,
   ]
@@ -2479,6 +2543,8 @@ run "security_lifecycle_rules_reach_the_resources" {
   # registrations refused by AWS since April 30, 2026); the export runs here
   # beside a designated administrator, which the module reports as well.
   expect_failures = [
+    # Macie on without macie_automated_discovery: the unmanaged discovery is reported.
+    check.macie_automated_discovery_unmanaged,
     check.audit_manager_maintenance_mode,
     check.finding_consumers_in_administrator,
   ]
@@ -2500,6 +2566,10 @@ run "security_macie_rules_alone_create_the_central_lifecycle" {
       { id = "macie-only", prefix = "macie/classification-results/", expiration_days = 365 },
     ]
   }
+
+  # Macie on without macie_automated_discovery: the unmanaged discovery is
+  # reported; the plan itself is unchanged.
+  expect_failures = [check.macie_automated_discovery_unmanaged]
   assert {
     condition     = length(aws_s3_bucket_lifecycle_configuration.guardduty_export) == 1
     error_message = "Macie rules alone must create the lifecycle configuration of the central bucket."
@@ -3366,6 +3436,10 @@ run "regression_macie_fine_tuning_defaults_keep_the_plan" {
     allow_root_sessions         = false
     enable_macie                = true
   }
+
+  # Macie on without macie_automated_discovery: the unmanaged discovery is
+  # reported; the plan itself is unchanged.
+  expect_failures = [check.macie_automated_discovery_unmanaged]
   assert {
     condition     = aws_macie2_account.this[0].status == "ENABLED"
     error_message = "Without macie_disabled_regions the session must stay ENABLED — the provider default."
@@ -3452,6 +3526,10 @@ run "macie_disabled_region_pauses_the_session" {
     enable_macie                = true
     macie_disabled_regions      = ["eu-central-1"]
   }
+
+  # Macie on without macie_automated_discovery: the unmanaged discovery is
+  # reported; the plan itself is unchanged.
+  expect_failures = [check.macie_automated_discovery_unmanaged]
   assert {
     condition     = aws_macie2_account.this[0].status == "PAUSED"
     error_message = "A disabled-regions entry naming the current region must suspend the session (PAUSED)."
@@ -3486,7 +3564,11 @@ run "macie_exclusions_without_discovery_rejected" {
       { names = ["public-assets"], region = "eu-central-1" },
     ]
   }
-  expect_failures = [var.macie_classification_scope_excluded_buckets]
+  # The unmanaged discovery is reported beside the refusal.
+  expect_failures = [
+    var.macie_classification_scope_excluded_buckets,
+    check.macie_automated_discovery_unmanaged,
+  ]
 }
 run "macie_invalid_exclusion_forms_rejected" {
   command = plan
@@ -3514,7 +3596,11 @@ run "macie_disabled_region_overlapping_excluded_rejected" {
     macie_excluded_regions      = ["eu-west-3"]
     macie_disabled_regions      = ["eu-west-3"]
   }
-  expect_failures = [var.macie_disabled_regions]
+  # The unmanaged discovery is reported beside the refusal.
+  expect_failures = [
+    var.macie_disabled_regions,
+    check.macie_automated_discovery_unmanaged,
+  ]
 }
 
 # =============================================================================
@@ -4180,6 +4266,8 @@ run "regression_macie_admin_without_audit_account_skipped" {
   }
 
   expect_failures = [
+    # Macie on without macie_automated_discovery: the unmanaged discovery is reported.
+    check.macie_automated_discovery_unmanaged,
     check.audit_account_configured,
   ]
 
@@ -4220,6 +4308,8 @@ run "regression_macie_export_without_kms_key_rejected" {
 
   expect_failures = [
     aws_macie2_classification_export_configuration.this,
+    # Macie on without macie_automated_discovery: the unmanaged discovery is reported.
+    check.macie_automated_discovery_unmanaged,
   ]
 }
 
@@ -4383,6 +4473,8 @@ run "regression_finding_consumers_default_keeps_the_plan" {
   # ... and the module reports that they run here beside a designated
   # administrator.
   expect_failures = [
+    # Macie on without macie_automated_discovery: the unmanaged discovery is reported.
+    check.macie_automated_discovery_unmanaged,
     check.finding_consumers_in_administrator,
   ]
 }
@@ -4443,6 +4535,10 @@ run "finding_consumers_off_creates_none" {
       },
     ]
   }
+
+  # Macie on without macie_automated_discovery: the unmanaged discovery is
+  # reported; the plan itself is unchanged.
+  expect_failures = [check.macie_automated_discovery_unmanaged]
 
   assert {
     condition = alltrue([
@@ -4511,4 +4607,101 @@ run "finding_consumers_without_an_administrator_stay_silent" {
 
   # Only the empty-administrator warning fires, not the consumer one.
   expect_failures = [check.audit_account_configured]
+}
+
+# -----------------------------------------------------------------------------
+# Inspector: the designation of the Audit account follows the Detective shape
+# -----------------------------------------------------------------------------
+# Off by default (no run above sets enable_inspector) — the toggle-off scenario
+# pins the empty plan. On, the Organizations registration and Inspector's own
+# designation both name the Audit account; made from any other account, AWS
+# refuses the designation.
+run "inspector_designates_the_audit_account" {
+  command = plan
+
+  variables {
+    audit_account_id            = "222222222222"
+    root_credentials_management = false
+    allow_root_sessions         = false
+    enable_inspector            = true
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_organizations_delegated_administrator.inspector) == 1,
+      aws_organizations_delegated_administrator.inspector[0].account_id == "222222222222",
+      aws_organizations_delegated_administrator.inspector[0].service_principal == "inspector2.amazonaws.com",
+    ])
+    error_message = "enable_inspector must register the Audit account as the Inspector delegated administrator in Organizations."
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_inspector2_delegated_admin_account.this) == 1,
+      aws_inspector2_delegated_admin_account.this[0].account_id == "222222222222",
+    ])
+    error_message = "enable_inspector must designate the Audit account through Inspector's own delegated-administrator API as well."
+  }
+}
+
+# -----------------------------------------------------------------------------
+# Macie automated discovery left unmanaged is reported
+# -----------------------------------------------------------------------------
+# enable_macie with macie_automated_discovery = null leaves the automated
+# sensitive data discovery to the service default (on, billed). A warning, not
+# a failure: the default stays null so no existing deployment changes.
+run "macie_discovery_unmanaged_is_reported" {
+  command = plan
+
+  variables {
+    audit_account_id            = "222222222222"
+    root_credentials_management = false
+    allow_root_sessions         = false
+    enable_macie                = true
+  }
+
+  expect_failures = [
+    check.macie_automated_discovery_unmanaged,
+  ]
+
+  assert {
+    condition     = length(aws_lambda_invocation.macie_automated_discovery) == 0
+    error_message = "The warning must not manage the setting: with null no invocation is planned."
+  }
+}
+
+# Managed either way (true or false), the warning stays silent — a run without
+# expect_failures fails on any check that fires.
+run "macie_discovery_managed_no_warning" {
+  command = plan
+
+  variables {
+    audit_account_id            = "222222222222"
+    root_credentials_management = false
+    allow_root_sessions         = false
+    enable_macie                = true
+    macie_automated_discovery   = false
+  }
+
+  assert {
+    condition     = length(aws_lambda_invocation.macie_automated_discovery) == 1
+    error_message = "macie_automated_discovery = false manages the setting and plans its invocation."
+  }
+}
+
+# Macie off: the setting has no session to apply to, nothing is reported.
+run "macie_off_discovery_no_warning" {
+  command = plan
+
+  variables {
+    audit_account_id            = "222222222222"
+    root_credentials_management = false
+    allow_root_sessions         = false
+    enable_macie                = false
+  }
+
+  assert {
+    condition     = length(aws_macie2_account.this) == 0
+    error_message = "enable_macie = false creates no Macie session."
+  }
 }

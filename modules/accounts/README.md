@@ -6,7 +6,7 @@ Creates AWS Organizations member accounts with optional IAM Identity Center (SSO
 
 | Name | Description | Type | Default | Required |
 |------|-------------|------|---------|----------|
-| `accounts` | List of accounts to create. `quarantined = true` creates the account inside the quarantine OU (`quarantine_ou_id`) instead of its declared OU, see [Quarantine](#quarantine) | `list(object)` | — | yes |
+| `accounts` | List of accounts to create. `quarantined = true` creates the account inside the quarantine OU (`quarantine_ou_id`) instead of its declared OU, see [Quarantine](#quarantine). `description` becomes the account's `Description` tag; it and every `tags` key and value must match the AWS Organizations tag pattern `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$` (letters, digits, spaces and `_ . : / = + - @`; no comma, parenthesis or apostrophe), checked at plan time | `list(object)` | — | yes |
 | `enable_control_tower_enrollment` | Report the enrollment steps for newly created accounts through a `check` block | `bool` | `false` | no |
 | `ou_name_to_id` | OU name → OU ID, supplied by the organization module. Falls back to the organization data source when empty | `map(string)` | `{}` | no |
 | `ignored_ou_ids` | IDs of the OUs the organization module reports as ignored (`ignore = true`, or below such an OU). An account declared there is suspended: created and listed by `account_ids`, but left out of `active_account_ids` and `active_account_ou_ids`, so no downstream stack configures it | `list(string)` | `[]` | no |
@@ -16,7 +16,7 @@ Creates AWS Organizations member accounts with optional IAM Identity Center (SSO
 | `created_account_role_name` | Role CreateAccount makes inside each new member account; `null` = same as `account_access_role_name` | `string` | `null` | no |
 | `close_on_deletion` | Close account on removal from Terraform | `bool` | `false` | no |
 | `management_account_alias` | IAM account alias (sign-in URL name) of the management account — the account this stack runs in. Empty sets none; see [Account Alias](#account-alias) | `string` | `""` | no |
-| `default_tags` | Tags applied to all accounts | `map(string)` | `{}` | no |
+| `default_tags` | Tags applied to all accounts; keys and values must match the AWS Organizations tag pattern `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$` (checked at plan time, see `accounts`) | `map(string)` | `{}` | no |
 | `enable_sso_assignment` | Binding gate for the per-account SSO assignment paths (`accounts[].sso {}` and `accounts[].sso_user_email`). Assignments are additionally skipped while IAM Identity Center is not provisioned. Does not gate `identity_center_permission_sets`/`identity_center_assignments` | `bool` | `false` | no |
 | `sso_permission_set_name` | Permission set name for SSO | `string` | `"AWSAdministratorAccess"` | no |
 | `sso_principal_type` | SSO principal type: GROUP or USER | `string` | `"GROUP"` | no |

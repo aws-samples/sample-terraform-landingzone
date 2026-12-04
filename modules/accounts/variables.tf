@@ -50,6 +50,30 @@ variable "accounts" {
     ])
     error_message = "iam_user_access_to_billing must be either ALLOW or DENY."
   }
+
+  # description becomes the account's Description tag, and tags go to the
+  # account as they are. AWS Organizations accepts a tag key or value only
+  # when it matches ^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$; CreateAccount refuses
+  # anything else with InvalidInputException ("does not match the required
+  # pattern") after the plan was accepted. Checked here so the plan names the
+  # entry instead.
+  validation {
+    condition = alltrue([
+      for acct in var.accounts :
+      can(regex("^[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$", acct.description))
+    ])
+    error_message = "Each account description becomes the account's Description tag and must match the AWS Organizations tag pattern ^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$: letters, digits, spaces and _ . : / = + - @ only (no comma, parenthesis, apostrophe or other punctuation)."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for acct in var.accounts : [
+        for k, v in acct.tags :
+        can(regex("^[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$", k)) && can(regex("^[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$", v))
+      ]
+    ]))
+    error_message = "Each account tags key and value must match the AWS Organizations tag pattern ^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$: letters, digits, spaces and _ . : / = + - @ only (no comma, parenthesis, apostrophe or other punctuation)."
+  }
 }
 
 variable "enable_control_tower_enrollment" {
@@ -292,6 +316,16 @@ variable "default_tags" {
       length(k) >= 1 && length(k) <= 128 && length(v) <= 256 && !startswith(lower(k), "aws:")
     ])
     error_message = "Each default_tags key must be 1-128 characters, each value at most 256 characters, and no key may start with the reserved prefix \"aws:\"."
+  }
+
+  # The same tags reach every account through AWS Organizations, which accepts
+  # a tag key or value only when it matches ^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$.
+  validation {
+    condition = alltrue([
+      for k, v in var.default_tags :
+      can(regex("^[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$", k)) && can(regex("^[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$", v))
+    ])
+    error_message = "Each default_tags key and value must match the AWS Organizations tag pattern ^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$: letters, digits, spaces and _ . : / = + - @ only (no comma, parenthesis, apostrophe or other punctuation)."
   }
 }
 

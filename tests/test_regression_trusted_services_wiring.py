@@ -273,6 +273,83 @@ def test_regression_operator_null_trusted_service_survives_the_aws_eusc_strip(tm
     assert not problems, "\n".join(problems)
 
 
+MALWARE_PROTECTION = "malware-protection.guardduty.amazonaws.com"
+
+
+def _set_common(root, **values):
+    """Replace the single top-level `key = ...` line of each key in the staged env/common.hcl."""
+    common = root / "env/common.hcl"
+    text = common.read_text()
+    for key, value in values.items():
+        text, n = re.subn(r"^(\s*%s\s*=\s*).*$" % key, lambda m, v=value: m.group(1) + v, text, count=1, flags=re.MULTILINE)
+        assert n == 1, "env/common.hcl.example: no single '%s =' line to set" % key
+    common.write_text(text)
+
+
+def _malware_protection_rendered(root, env):
+    rendered = _rendered_inputs(root, env)
+    return {unit: MALWARE_PROTECTION in principals for unit, principals in rendered.items()}
+
+
+def test_regression_malware_protection_trusted_access_follows_the_guardduty_feature(tmp_path):
+    """regression: Malware Protection for EC2 at organization level had no trusted access.
+
+    Auto-enabling the EBS malware feature for the members
+    (stacks/audit/security-org-config) makes GuardDuty enable trusted access
+    for ``malware-protection.guardduty.<suffix>``, which only the management
+    account may do; from the delegated administrator the apply failed with
+    "you do not have the required AWS Organizations management account
+    permission". The organization stack derives the principal while
+    ``enable_security``, the loader's ``enable_guardduty`` and
+    ``guardduty_features.ebs_malware_protection`` (module default true) are on,
+    and ``guardduty_malware_protection_trusted_access`` overrides the derivation
+    in both directions. The example ships ``enable_security = false``, so the
+    principal is absent there and the trusted-access list of a deployment that
+    runs no security stack is unchanged.
+    """
+    root, _, env = _stage(tmp_path, [])
+    assert re.search(r"^\s*enable_security\s*=\s*false\b", (root / "env/common.hcl").read_text(), re.MULTILINE), "the example ships security off"
+    assert re.search(r"^\s*guardduty_malware_protection_trusted_access\s*=\s*null\b", (root / "env/common.hcl").read_text(), re.MULTILINE), (
+        "env/common.hcl.example must offer guardduty_malware_protection_trusted_access = null (derived)")
+    off = _malware_protection_rendered(root, env)
+    assert off and not any(off.values()), "with enable_security = false the principal must be absent: %r" % off
+
+    _set_common(root, enable_security="true")
+    assert all(_malware_protection_rendered(root, env).values()), (
+        "with enable_security = true and the module default ebs_malware_protection the principal must be derived")
+
+    _set_common(root, guardduty_features="{ ebs_malware_protection = false }")
+    assert not any(_malware_protection_rendered(root, env).values()), (
+        "with guardduty_features.ebs_malware_protection = false nothing auto-enables the feature, so the principal must be absent")
+
+    _set_common(root, guardduty_features="{}", enable_guardduty="false")
+    assert not any(_malware_protection_rendered(root, env).values()), (
+        "with enable_guardduty = false the principal must be absent")
+
+    _set_common(root, enable_guardduty="true", guardduty_malware_protection_trusted_access="false")
+    assert not any(_malware_protection_rendered(root, env).values()), (
+        "guardduty_malware_protection_trusted_access = false must leave the principal out whatever the toggles say")
+
+    _set_common(root, enable_security="false", guardduty_malware_protection_trusted_access="true")
+    assert all(_malware_protection_rendered(root, env).values()), (
+        "guardduty_malware_protection_trusted_access = true must add the principal whatever the toggles say")
+
+
+def test_regression_example_names_no_malware_protection_delegated_administrator():
+    """Organizations refuses malware-protection.guardduty.<suffix> in RegisterDelegatedAdministrator
+    ("unrecognized service principal"), so the example must not suggest it there."""
+    text = (REPO / "env/common.hcl.example").read_text()
+    start = text.index("# Delegated Admin")
+    end = text.index("\n  additional_aws_service_access_principals", start)
+    entries = [line.strip() for line in text[start:end].splitlines() if "service_principal =" in line]
+    assert entries, "the example names no delegated-administrator service_principal: nothing to pin"
+    clash = [line for line in entries if "malware-protection.guardduty" in line]
+    assert not clash, (
+        "env/common.hcl.example suggests malware-protection.guardduty as a delegated administrator, "
+        "which Organizations refuses: %s" % clash
+    )
+
+
 def test_regression_macie_trusted_access_follows_the_security_switch(tmp_path):
     """regression: Macie gained trusted access while the security stack was off.
 

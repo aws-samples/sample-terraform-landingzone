@@ -298,9 +298,58 @@ locals {
     org_trail_name = var.cloudtrail_org_trail_name
   }))
 
+  # The IAM roles that create the GuardDuty publishing destination from another
+  # account. CreatePublishingDestination to a prefix checks s3:ListBucket and
+  # s3:GetObject for the CALLING role (GuardDuty user guide, "Exporting
+  # findings", step 1); a role of the Audit account gets them on this bucket
+  # only from its policy. ListBucket is limited by s3:prefix to the export
+  # prefix and its children, GetObject to the objects under it — both from the
+  # same derivation as the GuardDuty grant above, so grant, marker and reader
+  # cannot drift apart. An empty prefix means the export writes to the bucket
+  # root: a root listing carries no s3:prefix, so the condition is left out
+  # and GetObject covers every object. No role: no statement, and the
+  # rendered policy stays the generated document byte for byte.
+  #
+  # Written as a for over zero or one role list and a filtered for over the
+  # condition: a conditional whose branches are objects of different shapes
+  # is refused by Terraform ("inconsistent conditional result types").
+  guardduty_export_reader_statements = flatten([
+    for roles in(length(var.guardduty_export_reader_role_arns) == 0 ? [] : [var.guardduty_export_reader_role_arns]) : [
+      merge(
+        {
+          Sid       = "GuardDutyExportReaderListBucket"
+          Effect    = "Allow"
+          Principal = { AWS = roles }
+          Action    = "s3:ListBucket"
+          Resource  = aws_s3_bucket.central_logs.arn
+        },
+        {
+          for key, condition in {
+            Condition = {
+              StringLike = {
+                "s3:prefix" = [
+                  trimsuffix(local.guardduty_export_policy_prefix, "/"),
+                  "${local.guardduty_export_policy_prefix}*",
+                ]
+              }
+            }
+          } : key => condition if local.guardduty_export_policy_prefix != ""
+        },
+      ),
+      {
+        Sid       = "GuardDutyExportReaderGetObject"
+        Effect    = "Allow"
+        Principal = { AWS = roles }
+        Action    = "s3:GetObject"
+        Resource  = "${aws_s3_bucket.central_logs.arn}/${local.guardduty_export_policy_prefix}*"
+      },
+    ]
+  ])
+
   central_log_bucket_policy = merge(local.central_log_bucket_base_policy, {
     Statement = concat(
       local.central_log_bucket_base_policy.Statement,
+      local.guardduty_export_reader_statements,
       flatten([
         for doc in var.central_log_bucket_policies.s3_attachments :
         jsondecode(doc).Statement

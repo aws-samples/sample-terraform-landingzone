@@ -14,6 +14,8 @@ cd stacks/management/security
 terragrunt plan && terragrunt apply
 ```
 
+Run these from the checkout's real path, never through a symlinked directory. Through a symlink Terragrunt sees no dependency edges and runs every unit at once (the unit list it prints has no nesting). The reason and the errors it produces are in [Getting Started](getting-started.md#1-clone-and-configure).
+
 Before the plan, run `make config-check` from the repository root. It reads `env/common.hcl` and `env/accounts.hcl` offline and names every key that neither the matching `*.example` file nor any unit under `stacks/` or `configurations/` reads. The closest known key is the hint: `env/common.hcl:85: unrecognized key enable_loging (did you mean enable_logging?)`. Every optional key is read with a default, so a misspelt key would otherwise plan the default without a word. A file whose keys are all known prints no line below the heading. The check only warns. `CONFIG_CHECK=strict make config-check` fails on a finding.
 
 Before the FIRST org-wide apply against accounts that an earlier deployment already populated, import what already lives there: [Importing the Existing Deployment](import-existing-deployment.md) (46 objects, one-time, by hand).
@@ -32,6 +34,17 @@ A switched-off module is skipped by every `run --all` command, `destroy` include
 ```
 
 A direct `terragrunt destroy` in a unit also works after the toggle is off. For an account of an `ou_deployments` entry, remove the account from the entry and apply once before deleting the entry.
+
+### Switching Audit Manager off
+
+On a deployment that had `enable_audit_manager = true`, apply `stacks/management/security` on its own after setting the toggle to false, then run the organization-wide apply:
+
+```bash
+(cd stacks/management/security && terragrunt apply)   # deregisters the Audit Manager delegated administrator
+(cd stacks && terragrunt run --all -- apply)
+```
+
+The security unit holds the delegated administrator registration (`aws_organizations_delegated_administrator.audit_manager`). The organization unit drops the service principal `auditmanager.<dns suffix>` with the toggle and runs before the security unit. An organization-wide run alone therefore fails in the organization unit until the security unit has removed the delegate: `ConstraintViolationException: You have delegated administrator/s for this service. De-register them in order to disable service access.`
 
 ## Adding Accounts
 
@@ -729,6 +742,7 @@ validation.
 |---|---|
 | Cannot assume IAM Role | Check `account_access_role_name`, role existence, trust policy |
 | ConstraintViolationException on account creation | AWS concurrent limit — retry with `terragrunt apply` |
+| ConstraintViolationException "You have delegated administrator/s for this service" when disabling service access | `enable_audit_manager` was switched off while the Audit account is still registered as its delegated administrator. Apply `stacks/management/security` first, then the organization-wide run: [Switching Audit Manager off](#switching-audit-manager-off) |
 | ResourceAlreadyExistsException on a service quota request | An increase request for that quota is already open (Service Quotas allows one per quota). Import it, then apply again: in `stacks/management/service-quotas`, `terragrunt import 'aws_servicequotas_service_quota.this["vpc/L-F678F1CE"]' vpc/L-F678F1CE` for the `vpc` / `L-F678F1CE` entry; see [Recovering an Open Request](../modules/service-quotas/README.md#recovering-an-open-request) |
 | QuotaExceededException on a service quota request | The account's cap on concurrently open increase requests is reached. Hard stop, not retried — wait until open requests are approved or closed, then apply again |
 | ResourceNotFoundException for Control Tower | Corrupted state — delete via `aws controltower delete-landing-zone` |

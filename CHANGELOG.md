@@ -3,6 +3,182 @@
 This file lists what changed in the published repository, one section per version, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.42] - 2026-12-04
+
+Version 0.5.41 was never released; its changes are part of this release.
+
+### Added
+
+- Security-org-config stack: `adopt_existing_guardduty_detector` and `adopt_existing_security_hub`
+  in `env/common.hcl` (default `false`, the previous behaviour), passed by
+  `stacks/audit/security-org-config` and offered commented out in `env/common.hcl.example`. Set
+  both to `true` on a fresh deployment, where the administrator designation has already created
+  the GuardDuty detector and the Security Hub subscription in the Audit account: the unit then
+  reads the existing detector and configures the existing hub (see Fixed). Never set them for a
+  state that already holds the unit's own detector and hub: there `true` plans their destruction,
+  which disables both services in the Audit account. A deployment that sets nothing plans as
+  before.
+- Upgrade note: with none of the new keys (`adopt_existing_guardduty_detector`,
+  `adopt_existing_security_hub`, `guardduty_malware_protection_trusted_access`) set in
+  `env/common.hcl` the plan of every stack is unchanged, except: (a) with accounts in
+  `finding_export_source_account_ids` (the Audit account when the finding consumers run there) the
+  next logging plan updates the central log bucket policy in place with the two reader statements;
+  (b) while `enable_security`, `enable_guardduty` and the EBS malware feature are on, the
+  organization's trusted access list gains `malware-protection.guardduty.<dns suffix>` (set
+  `guardduty_malware_protection_trusted_access = false` to keep the list as it was); (c) the
+  GuardDuty features no longer show a change on every plan. With
+  `deployment_role_narrow_grants = true` the next apply adds `guardduty:ListDetectors` to the
+  inline policy. Upgrading from 0.5.40: the 0.5.41 changes apply too. The stacks of this release
+  were applied end to end against one real organization in the `eu-central-1` region, with the
+  default switches plus the two adopt switches: an apply on all 14 deployed stacks and a second
+  plan with no changes. Not run against a real account: the Inspector designation and enabler order
+  (`enable_inspector`), the endpoint-policy lookup, monitoring, Control Tower, Macie, Audit Manager
+  (AWS no longer accepts new registrations for it), the second partition, the networking stack and
+  every switch that is off by default. GuardDuty enrols the organization's accounts as members up
+  to 24 hours after `auto_enable_organization_members = ALL` is set.
+
+### Changed
+
+- Security and security-org-config modules: a Security Hub standards subscription waits up to 15
+  minutes for `READY` instead of the provider's 3 (on a hub enabled in the same run the standards
+  took about 4 minutes). Accounts module: closing an account waits up to 20 minutes for
+  `SUSPENDED` instead of 10 (a close took between 10 and 11 minutes). Neither wait appears in a
+  plan; an existing deployment sees no change.
+- Deployment-role module: the narrow policy `role-inline-policy-narrow.json` grants the read-only
+  `guardduty:ListDetectors`, which reading the adopted detector needs: 107 enumerated actions in
+  place of the seven `service:*` grants, 262 actions in total, 8293 compact characters (limit
+  10240). The default document is unchanged. The policies README carries the measured counts.
+- Security module: the warning for an empty `audit_account_id` says that the empty value is
+  expected in `stacks/audit/security-config` and keeps the repair hint for
+  `stacks/management/security`. No resource change.
+- Guides: Getting Started and Operations say to enter the checkout by its real path, never through
+  a symlinked directory, because through a symlink Terragrunt sees no dependency edges and runs
+  every unit at once. Operations gives the order for switching `enable_audit_manager` off
+  (`stacks/management/security` first, then the organization-wide run) and a troubleshooting row
+  for the `ConstraintViolationException` a single run produces. Getting Started adds the
+  `list-members` read at its GuardDuty check with the 24-hour enrolment window, and says what a
+  fresh deployment sees without and with the two adopt switches. `docs/configuration-reference.md`
+  and the module READMEs of logging and security-org-config describe the new keys and inputs.
+- Live probes: several fixes found by running them against a real organization.
+
+### Fixed
+
+- Security-org-config module: the Audit account's first apply no longer fails on the GuardDuty
+  detector and the Security Hub subscription that the administrator designation created (`a
+  detector already exists`, `Account is already subscribed`). With
+  `adopt_existing_guardduty_detector = true` the module reads the account's single detector and
+  attaches the features, the organization configuration, the members and the export to it; with
+  `adopt_existing_security_hub = true` it creates no hub and configures the organization
+  configuration, the standards and the finding consumers on the existing one. The adopted detector
+  keeps its own publishing frequency; the check `adopted_guardduty_detector_frequency` reports a
+  `guardduty_export_frequency` that differs. The output `guardduty_detector_id` names the adopted
+  or the created detector. `terraform import` of the detector and the hub, refused until now with
+  `Invalid for_each argument` on `aws_guardduty_member.this`, goes through while selective coverage
+  is off.
+- Logging module and stack: the GuardDuty findings export can be created from the Audit account.
+  `CreatePublishingDestination` to a prefix checks `s3:ListBucket` and `s3:GetObject` for the
+  calling role, which sat in another account than the central log bucket, so the apply failed. The
+  new input `guardduty_export_reader_role_arns` (default empty, the policy unchanged) grants each
+  listed role `s3:ListBucket` on the bucket, limited to the export prefix, and `s3:GetObject` on the
+  objects under it, in two statements after the generated ones. `stacks/management/logging` passes
+  the `account_access_role_name` role of every account in `finding_export_source_account_ids`.
+- Organization stack: Malware Protection for EC2 can be auto-enabled for the organization. It needs
+  trusted access for `malware-protection.guardduty.<dns suffix>`, which only the management account
+  may grant. `stacks/management/organization` now derives the principal while `enable_security`,
+  `enable_guardduty` and `guardduty_features.ebs_malware_protection` are on;
+  `guardduty_malware_protection_trusted_access` in `env/common.hcl` (default `null`, the derivation)
+  overrides it with `false` or `true`. `env/common.hcl.example` no longer suggests the service as a
+  delegated administrator, which Organizations refuses.
+- Security and security-org-config modules: the GuardDuty features no longer show a change on
+  every plan. The `EKS_ADDON_MANAGEMENT` sub-configuration is always submitted, `DISABLED` while
+  EKS runtime monitoring is off. Changes to the `RDS_DATA_RISK` sub-configuration that AWS reports
+  on the RDS login events feature, which the pinned provider (6.62.0) cannot name, are ignored on
+  the detector feature and on the organization configuration feature, where the missing block had
+  forced a replacement on every plan.
+
+## [0.5.41] - 2026-12-04
+
+### Added
+
+- Security and security-org-config modules: `enable_inspector` (default `false`), passed by
+  `stacks/management/security` and `stacks/audit/security-org-config` from `env/common.hcl` with
+  the module defaults as fallback. On, the security module designates the Audit account as the
+  Amazon Inspector delegated administrator (the Organizations registration paired with Inspector's
+  own designation), and the security-org-config module enables the scan types of
+  `inspector_scan_types` in that account (EC2 instances and ECR container images by default; Lambda
+  standard scanning and Lambda code scanning off, code scanning needs standard scanning; at least
+  one type must be on) and auto-enables the same types for every account that joins the
+  organization afterwards. Accounts already in the organization keep their own Inspector state;
+  the module associates none of them. Inspector is billed per scanned resource in every account it
+  reaches. Precondition neither toggle adds: `inspector2.<dns suffix>` in
+  `additional_aws_service_access_principals`, or the registration is refused. Off, both modules
+  plan nothing. The module tests check plans only; the designation and the enabler have not run
+  against an account.
+- Security module: with `enable_macie = true` and `macie_automated_discovery` left `null`, the new
+  check `macie_automated_discovery_unmanaged` warns in every plan that Macie turns the automated
+  sensitive data discovery on by default for the administrator's organization and bills the
+  objects it analyses, while the module changes nothing about it. Set the key to `false` to turn
+  the discovery off, or to `true` to manage it on. A warning, not a failure; the default stays
+  `null`, so no existing deployment plans a change. In the `aws-eusc` partition, where the module
+  already skips Macie, the check stays silent.
+- Bootstrap module: `deletion_protection_enabled` (default `false`). On, DynamoDB refuses to delete
+  the state lock table, whether by `terraform destroy` or by a console click, until the switch is
+  applied off again; the module sets no `prevent_destroy`, so a destroy stays two applies (switch
+  off and apply, then destroy). The state bucket is unaffected. `stacks/management/bootstrap`
+  passes the key from `env/common.hcl` (fallback `false`), and `env/common.hcl.example` offers it
+  commented out. A deployment without the key plans no change.
+- Networking module: endpoint policy support is checked at plan time. Not every service accepts a
+  VPC endpoint policy, and a policy on such a service failed at apply only. For every interface
+  endpoint that carries a `policy` or `policy_name`, the module now reads the service description
+  from AWS (by the full service name and the Interface type the endpoint sends), and the check
+  block `interface_endpoint_policy_supported` warns about each service that takes none. The
+  warning changes nothing in the plan: the endpoint and its policy stay as declared. An entry
+  without a policy causes no lookup, so a configuration without endpoint policies makes no extra
+  API call.
+- Releases: every release uploads a `SHA256SUMS` file beside the module archive and lists it on
+  the release page beside the archive. It holds one line, the archive's SHA-256 sum; check a
+  download with `sha256sum -c SHA256SUMS` in the directory that holds the archive.
+- Upgrade note: with none of the new keys (`enable_inspector`, `inspector_scan_types`,
+  `deletion_protection_enabled`) set in `env/common.hcl` the plan of every stack is unchanged,
+  except that an `accounts` entry whose `description` or `tags`, or a `default_tags` key or value,
+  contains characters outside the AWS Organizations tag pattern now fails at plan time (such an
+  entry could not apply before: `CreateAccount` refused it). Two warnings can appear without a
+  plan change: `macie_automated_discovery_unmanaged` while Macie is enabled and
+  `macie_automated_discovery` is `null`, and `interface_endpoint_policy_supported` for an interface
+  endpoint whose policy names a service that takes none; the latter adds one read of the service
+  per interface endpoint with a policy. None of the code of 0.5.41 has run against a real account
+  except the plan-time checks; the Inspector designation and enabler order and the endpoint-policy
+  lookup are untested live.
+
+### Changed
+
+- Guide `docs/configuration-reference.md`: the `accounts` and `default_tags` rows of the accounts
+  module name the tag pattern validations (the `default_tags` row also names the length and `aws:`
+  prefix check the variable has carried); the security and security-org-config tables gained
+  `enable_inspector` and `inspector_scan_types`, the bootstrap table `deletion_protection_enabled`.
+  `env/common.hcl.example` gained `deletion_protection_enabled` (commented out),
+  `enable_inspector = false` with the trusted-access precondition, and a commented
+  `inspector_scan_types` example. The module READMEs of accounts (tag pattern), bootstrap (deletion
+  protection), networking (endpoint policy check), security (Inspector designation, Macie warning)
+  and security-org-config (Inspector scan types) describe the new behaviour. Documentation only; no
+  resource changes.
+
+### Fixed
+
+- Accounts module: an account description or tag outside the AWS Organizations tag pattern fails
+  at plan time, not at `CreateAccount`. `description` becomes the account's `Description` tag, and
+  Organizations accepts tag keys and values only from `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$` (letters,
+  digits, spaces and `_ . : / = + - @`); a comma or a parenthesis in the description passed the
+  plan and made `CreateAccount` fail with `InvalidInputException` after the OU had been created.
+  Three validations now check every `description`, every `tags` key and value and every
+  `default_tags` key and value against the pattern and name it in the message. A deployment whose
+  descriptions and tags are inside the pattern plans no change; one outside it now fails at plan
+  time instead of at apply.
+- Security-org-config module README: the selective-coverage note said a directly listed 12-digit
+  GuardDuty target is "taken as named"; since 0.5.40 the module gives a listed account a member
+  only while its Organizations state is `ACTIVE`, as it does for the accounts below a listed OU.
+  The note now says so. Documentation only, no plan change.
+
 ## [0.5.40] - 2026-11-30
 
 ### Added

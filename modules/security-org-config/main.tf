@@ -36,9 +36,24 @@ locals {
 # =============================================================================
 # GuardDuty — Detector + Org Configuration
 # =============================================================================
+# The designation made by modules/security enables GuardDuty in this account
+# on its own: the moment the management account names it organization
+# administrator, AWS creates a detector here, and a CreateDetector that follows
+# is refused ("a detector already exists for the current account"). With
+# adopt_existing_guardduty_detector the module reads that detector — the
+# account's single one — and attaches the features, the organization
+# configuration, the members and the export to it; the data source has no id
+# argument, so it fails the plan when no detector exists. Off (the default), the
+# detector is created as before. The detector's own settings (enable, the
+# publishing frequency) are managed only on the created one; the check at the
+# end of this block reports an adopted detector whose frequency differs.
+
+data "aws_guardduty_detector" "existing" {
+  count = var.enable_guardduty && var.adopt_existing_guardduty_detector ? 1 : 0
+}
 
 resource "aws_guardduty_detector" "this" {
-  count = var.enable_guardduty ? 1 : 0
+  count = var.enable_guardduty && !var.adopt_existing_guardduty_detector ? 1 : 0
 
   enable = true
 
@@ -48,10 +63,26 @@ resource "aws_guardduty_detector" "this" {
   finding_publishing_frequency = var.guardduty_export_frequency
 }
 
+locals {
+  # The detector everything below attaches to: the adopted one or the created
+  # one; null while GuardDuty is off (nothing below is planned then).
+  guardduty_detector_id = var.adopt_existing_guardduty_detector ? one(data.aws_guardduty_detector.existing[*].id) : one(aws_guardduty_detector.this[*].id)
+}
+
+check "adopted_guardduty_detector_frequency" {
+  assert {
+    condition = !(
+      var.enable_guardduty && var.adopt_existing_guardduty_detector && var.guardduty_export_frequency != null
+      && one(data.aws_guardduty_detector.existing[*].finding_publishing_frequency) != var.guardduty_export_frequency
+    )
+    error_message = "guardduty_export_frequency is ${coalesce(var.guardduty_export_frequency, "unset")} but the adopted detector publishes every ${coalesce(one(data.aws_guardduty_detector.existing[*].finding_publishing_frequency), "unknown")}. The module does not manage the settings of a detector it did not create: change the frequency in the GuardDuty settings of this account, or import the detector into aws_guardduty_detector.this[0] and set adopt_existing_guardduty_detector = false."
+  }
+}
+
 resource "aws_guardduty_detector_feature" "s3_protection" {
   count = var.enable_guardduty ? 1 : 0
 
-  detector_id = aws_guardduty_detector.this[0].id
+  detector_id = local.guardduty_detector_id
   name        = "S3_DATA_EVENTS"
   status      = var.guardduty_features.s3_protection ? "ENABLED" : "DISABLED"
 }
@@ -59,7 +90,7 @@ resource "aws_guardduty_detector_feature" "s3_protection" {
 resource "aws_guardduty_detector_feature" "eks_audit_logs" {
   count = var.enable_guardduty ? 1 : 0
 
-  detector_id = aws_guardduty_detector.this[0].id
+  detector_id = local.guardduty_detector_id
   name        = "EKS_AUDIT_LOGS"
   status      = var.guardduty_features.eks_audit_logs ? "ENABLED" : "DISABLED"
 }
@@ -67,7 +98,7 @@ resource "aws_guardduty_detector_feature" "eks_audit_logs" {
 resource "aws_guardduty_detector_feature" "eks_runtime_monitoring" {
   count = var.enable_guardduty ? 1 : 0
 
-  detector_id = aws_guardduty_detector.this[0].id
+  detector_id = local.guardduty_detector_id
   name        = "EKS_RUNTIME_MONITORING"
   status      = var.guardduty_features.eks_runtime_monitoring ? "ENABLED" : "DISABLED"
 
@@ -80,7 +111,7 @@ resource "aws_guardduty_detector_feature" "eks_runtime_monitoring" {
 resource "aws_guardduty_detector_feature" "ebs_malware_protection" {
   count = var.enable_guardduty ? 1 : 0
 
-  detector_id = aws_guardduty_detector.this[0].id
+  detector_id = local.guardduty_detector_id
   name        = "EBS_MALWARE_PROTECTION"
   status      = var.guardduty_features.ebs_malware_protection ? "ENABLED" : "DISABLED"
 }
@@ -88,15 +119,27 @@ resource "aws_guardduty_detector_feature" "ebs_malware_protection" {
 resource "aws_guardduty_detector_feature" "rds_protection" {
   count = var.enable_guardduty ? 1 : 0
 
-  detector_id = aws_guardduty_detector.this[0].id
+  detector_id = local.guardduty_detector_id
   name        = "RDS_LOGIN_EVENTS"
   status      = var.guardduty_features.rds_protection ? "ENABLED" : "DISABLED"
+
+  # With login events enabled AWS reports a sub-configuration RDS_DATA_RISK as
+  # ENABLED. The provider pinned by the lock file (6.62.0) accepts only
+  # EKS_ADDON_MANAGEMENT, ECS_FARGATE_AGENT_MANAGEMENT and EC2_AGENT_MANAGEMENT
+  # as additional_configuration names, so the block cannot be declared, and
+  # without it every plan removes the sub-configuration while the apply changes
+  # nothing (AWS keeps it enabled). The sub-configuration is left to AWS until
+  # a provider that knows the name is pinned; then it is declared here and this
+  # exception removed.
+  lifecycle {
+    ignore_changes = [additional_configuration]
+  }
 }
 
 resource "aws_guardduty_detector_feature" "lambda_protection" {
   count = var.enable_guardduty ? 1 : 0
 
-  detector_id = aws_guardduty_detector.this[0].id
+  detector_id = local.guardduty_detector_id
   name        = "LAMBDA_NETWORK_LOGS"
   status      = var.guardduty_features.lambda_protection ? "ENABLED" : "DISABLED"
 }
@@ -110,7 +153,7 @@ resource "aws_guardduty_organization_configuration" "this" {
   # enable it in the listed ones. Going from ALL to NONE disables nothing in
   # the accounts that already have it (UpdateOrganizationConfiguration).
   auto_enable_organization_members = local.guardduty_selective ? "NONE" : "ALL"
-  detector_id                      = aws_guardduty_detector.this[0].id
+  detector_id                      = local.guardduty_detector_id
 
   # No datasources block: the detector above is configured through
   # the FEATURES API (aws_guardduty_detector_feature), and the legacy
@@ -152,9 +195,24 @@ locals {
 resource "aws_guardduty_organization_configuration_feature" "this" {
   for_each = var.enable_guardduty ? local.guardduty_org_features : {}
 
-  detector_id = aws_guardduty_detector.this[0].id
+  detector_id = local.guardduty_detector_id
   name        = each.key
   auto_enable = each.value ? "ALL" : "NONE"
+
+  # With RDS login events auto-enabled AWS reports a sub-configuration
+  # RDS_DATA_RISK (auto_enable NONE) on RDS_LOGIN_EVENTS. The provider pinned by
+  # the lock file (6.62.0) accepts only EKS_ADDON_MANAGEMENT,
+  # ECS_FARGATE_AGENT_MANAGEMENT and EC2_AGENT_MANAGEMENT as
+  # additional_configuration names, so the block cannot be declared — and for
+  # this resource type a missing block forces a REPLACEMENT on every plan, which
+  # destroys and re-creates the organization-level auto-enable each apply. None
+  # of the features above declares an additional configuration, so ignoring the
+  # block hides nothing this module sets; the detector feature rds_protection
+  # carries the same exception. Declare RDS_DATA_RISK and remove this once a
+  # provider that knows the name is pinned (6.72.0 and later).
+  lifecycle {
+    ignore_changes = [additional_configuration]
+  }
 
   depends_on = [aws_guardduty_organization_configuration.this]
 }
@@ -164,7 +222,7 @@ resource "aws_guardduty_organization_configuration_feature" "this" {
 resource "aws_guardduty_organization_configuration_feature" "eks_runtime_monitoring" {
   count = var.enable_guardduty ? 1 : 0
 
-  detector_id = aws_guardduty_detector.this[0].id
+  detector_id = local.guardduty_detector_id
   name        = "EKS_RUNTIME_MONITORING"
   auto_enable = var.guardduty_features.eks_runtime_monitoring ? "ALL" : "NONE"
 
@@ -217,7 +275,16 @@ locals {
   # refuse, and joins once it is active again). The grouping form (...)
   # absorbs an account that lies below two listed OUs. The administrator is
   # never its own member: its own detector stands above.
-  guardduty_member_emails = {
+  #
+  # The map is derived from the two data sources only while selective coverage
+  # is on. `terraform import` evaluates a data source that has count or
+  # for_each and no instance in the state as wholly unknown, and an unknown
+  # for_each refuses the import of EVERY resource of the module — so without
+  # the switch the map is the literal empty map, and an import into this
+  # module (the detector, the hub) goes through. With the switch on, an import
+  # works once the data sources have been read by an apply; before that first
+  # apply the keys below a listed OU are unknown and the import is refused.
+  guardduty_member_emails = local.guardduty_selective ? {
     for id, emails in merge(
       { for id, account in data.aws_organizations_account.guardduty_targets : id => [account.email] if account.state == "ACTIVE" },
       {
@@ -225,14 +292,14 @@ locals {
         account.id => account.email... if account.state == "ACTIVE"
       },
     ) : id => emails[0] if id != local.account_id
-  }
+  } : {}
 }
 
 resource "aws_guardduty_member" "this" {
   for_each = local.guardduty_member_emails
 
   account_id  = each.key
-  detector_id = aws_guardduty_detector.this[0].id
+  detector_id = local.guardduty_detector_id
   email       = each.value
   # The organization form: no invitation, the account is enabled directly.
   invite = false
@@ -252,9 +319,16 @@ resource "aws_guardduty_member" "this" {
 # =============================================================================
 # Security Hub — Org Configuration
 # =============================================================================
+# As for GuardDuty, the designation by modules/security enables Security Hub in
+# this account at once, and an EnableSecurityHub that follows is refused
+# ("Account is already subscribed to Security Hub"). With
+# adopt_existing_security_hub the subscription is not created; the organization
+# configuration, the standards and the consumers below are configured on the
+# hub that exists. No data source reads a hub, so the switch asserts its
+# presence; which standards the designation subscribed stays unread.
 
 resource "aws_securityhub_account" "this" {
-  count = var.enable_security_hub ? 1 : 0
+  count = var.enable_security_hub && !var.adopt_existing_security_hub ? 1 : 0
 
   enable_default_standards = false
 }
@@ -295,6 +369,16 @@ resource "aws_securityhub_standards_subscription" "this" {
   for_each = local.enabled_security_hub_standards
 
   standards_arn = "${local.arn_prefix}:securityhub:${local.region}::standards/${each.key}"
+
+  # On a hub enabled moments earlier (here: by the administrator designation)
+  # a standard stays PENDING for longer than the provider's default wait of
+  # 3 minutes (measured on a fresh deployment: READY within 4 minutes of
+  # EnableSecurityHub, the 3-minute wait already expired and the subscription
+  # tainted). The timeout is held in the private state of the resource, so
+  # adding it plans no change.
+  timeouts {
+    create = "15m"
+  }
 
   depends_on = [aws_securityhub_account.this]
 }

@@ -23,6 +23,24 @@ locals {
     "aws-eusc" = "amazonaws.eu"
   }
   suffix = local.dns_suffix[try(local.common.locals.partition, "aws")]
+
+  # Trusted access for Malware Protection for EC2 (malware-protection.guardduty.<suffix>,
+  # see the principal list below): derived from the same keys the security stacks
+  # read -- enable_security (env/common.hcl), the loader's merged enable_guardduty
+  # (stacks/management/security) and guardduty_features.ebs_malware_protection
+  # (stacks/audit/security-org-config, module default true) -- unless
+  # guardduty_malware_protection_trusted_access in env/common.hcl is set to
+  # true or false. The loader's _operator_* pattern: null means "not set".
+  _operator_malware_protection_trusted_access = try(local.common.locals.guardduty_malware_protection_trusted_access, null)
+  guardduty_malware_protection_trusted_access = (
+    local._operator_malware_protection_trusted_access != null
+    ? local._operator_malware_protection_trusted_access
+    : (
+      try(local.common.locals.enable_security, false)
+      && local.compliance.locals.enable_guardduty
+      && try(local.common.locals.guardduty_features.ebs_malware_protection, true)
+    )
+  )
 }
 
 exclude {
@@ -159,6 +177,20 @@ inputs = {
     try(local.common.locals.enable_security, false) && local.compliance.locals.filtered_enable_macie ? "macie.${local.suffix}" : "",
     try(local.common.locals.enable_security, false) && try(local.common.locals.enable_detective, false) ? "detective.${local.suffix}" : "",
     try(local.common.locals.enable_security, false) && try(local.common.locals.enable_audit_manager, false) ? "auditmanager.${local.suffix}" : "",
+    # Malware Protection for EC2 at organization level: auto-enabling the
+    # EBS_MALWARE_PROTECTION feature for the members (stacks/audit/security-org-config,
+    # from the delegated administrator) makes GuardDuty enable trusted access for
+    # malware-protection.guardduty.<suffix>, which only the management account
+    # may do -- from the Audit account the apply fails with "you do not have the
+    # required AWS Organizations management account permission". The principal
+    # is therefore derived here, where the organization is managed, while the
+    # security stack and GuardDuty are on and the feature is on (module default
+    # true, guardduty_features.ebs_malware_protection). Trusted access only: the
+    # service has no delegated administrator, Organizations refuses the principal
+    # in RegisterDelegatedAdministrator ("unrecognized service principal").
+    # guardduty_malware_protection_trusted_access in env/common.hcl overrides the
+    # derivation in both directions; null (the example) keeps it.
+    local.guardduty_malware_protection_trusted_access ? "malware-protection.guardduty.${local.suffix}" : "",
     # Central root user management: iam.<suffix> as service access principal
     # is the effective activation path (modules/security has no toggle of its
     # own for it). The loader's OR-merged value keeps a framework able

@@ -53,6 +53,8 @@ git clone <repository-url>
 cd terraform-landing-zone
 ```
 
+Enter the checkout by its real path, not through a symlinked directory (`pwd -P` shows the real path). Terragrunt discovers the units under the path you typed but resolves each unit's `config_path = "../organization"` through the symlink. The dependency edges then match no unit, and `run --all` runs every unit at once. The log shows it: the unit list under "The following units will be run" has no nesting. On a cold provider cache the first plan fails in the dependents while the organization unit is still initialising: `Required plugins are not installed`, then `There is no variable named "dependency"`. An apply runs the dependents before the organization unit's outputs exist and fails on them (`var.ou_name_to_id is null`). From the real path the list is nested (organization, then accounts, then logging, then security, config-rules and backup) and the units run in order.
+
 Create your local configuration files from the templates:
 
 ```bash
@@ -189,6 +191,8 @@ enable_security = true
 (cd stacks/audit/security-org-config && terragrunt plan && terragrunt apply)
 ```
 
+On a fresh deployment, set `adopt_existing_guardduty_detector = true` and `adopt_existing_security_hub = true` in `env/common.hcl` before the last apply above: the administrator designation has already created the GuardDuty detector and the Security Hub subscription in the Audit account, so without the two switches that apply fails on creating them again, and with them the unit reads the existing detector and configures the existing hub.
+
 ## 4. Phase 3 — Governance (Config Rules + Monitoring)
 
 ```hcl
@@ -261,7 +265,14 @@ aws configservice describe-configuration-recorder-status \
 
 # Verify GuardDuty is active
 aws guardduty list-detectors --profile your-mgmt-profile --region eu-central-1
+
+# Verify the GuardDuty members of the Audit administrator (in the Audit account;
+# the detector id is the one list-detectors prints there)
+aws guardduty list-members --detector-id <audit-detector-id> --only-associated false \
+  --profile your-audit-profile --region eu-central-1
 ```
+
+Every active account and the management account must appear in the member list with `RelationshipStatus: Enabled`. AWS enrols the organization's accounts up to 24 hours after `auto_enable_organization_members = ALL` is set (UpdateOrganizationConfiguration), so an account missing from the list inside that window is not a defect: read the list again once the 24 hours have passed. The live probe PROBE-DA-01 (`make livetest-probes`) makes the same check and skips with this sentence while the window is open.
 
 ## Deployment Phases Overview
 

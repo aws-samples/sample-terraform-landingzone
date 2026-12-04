@@ -76,6 +76,21 @@ check "macie_partition_availability" {
   }
 }
 
+# An enabled Macie whose macie_automated_discovery stays null leaves the
+# automated sensitive data discovery to the service: Macie switches it on by
+# default for the administrator's organization and bills the S3 objects it
+# analyses, and this module neither enables nor disables it then. The check
+# warns instead of failing, and the default stays null, so a deployment from
+# before the switch existed keeps planning unchanged. Not raised in aws-eusc,
+# where the partition check above already reports that Macie is skipped and
+# the setting has no session to reach.
+check "macie_automated_discovery_unmanaged" {
+  assert {
+    condition     = !(var.enable_macie && !local.is_eusc && var.macie_automated_discovery == null)
+    error_message = "enable_macie is true but macie_automated_discovery is null, so the automated sensitive data discovery is left to the service default: Macie turns it on for the organization of the administrator and bills the objects it analyses. Set macie_automated_discovery = true to manage it, or false to switch it off; the module changes nothing while the value is null."
+  }
+}
+
 # =============================================================================
 # Macie Session Settings (automated discovery, classification scope,
 # policy findings publication)

@@ -1,8 +1,8 @@
 # Security Module
 
-Organization-wide security services: GuardDuty, Security Hub, Macie, Detective, IAM Access Analyzer, and IAM password policy, with the Audit account as delegated administrator.
+Organization-wide security services: GuardDuty, Security Hub, Macie, Detective, Inspector, IAM Access Analyzer, and IAM password policy, with the Audit account as delegated administrator.
 
-This module runs in the **management account** and is the only place the delegated administrator is *designated*: for GuardDuty, Security Hub, Macie and Detective it pairs the Organizations registration (`aws_organizations_delegated_administrator`) with the service's own designation (`aws_guardduty_organization_admin_account`, `aws_securityhub_organization_admin_account`, `aws_macie2_organization_admin_account`, `aws_detective_organization_admin_account`), because each service reads its administrator from its own `EnableOrganizationAdminAccount` — which AWS accepts only from the management account — and not from the Organizations registration alone. What the designated administrator then *configures* org-wide (detector features, org configurations, the Detective graph's member auto-enable, standards) is owned by `modules/security-org-config`, which runs in the Audit account. A designation made out-of-band is adopted with `terraform import` (paths in the code comments of `guardduty.tf`, `securityhub.tf`, `detective.tf`).
+This module runs in the **management account** and is the only place the delegated administrator is *designated*: for GuardDuty, Security Hub, Macie, Detective and Inspector it pairs the Organizations registration (`aws_organizations_delegated_administrator`) with the service's own designation (`aws_guardduty_organization_admin_account`, `aws_securityhub_organization_admin_account`, `aws_macie2_organization_admin_account`, `aws_detective_organization_admin_account`, `aws_inspector2_delegated_admin_account`), because each service reads its administrator from its own `EnableOrganizationAdminAccount` (`EnableDelegatedAdminAccount` for Inspector) — which AWS accepts only from the management account — and not from the Organizations registration alone. What the designated administrator then *configures* org-wide (detector features, org configurations, the Detective graph's member auto-enable, the Inspector scan types, standards) is owned by `modules/security-org-config`, which runs in the Audit account. A designation made out-of-band is adopted with `terraform import` (paths in the code comments of `guardduty.tf`, `securityhub.tf`, `detective.tf`, `inspector.tf`). Inspector (`enable_inspector`, default `false`) is the one designation whose trusted access the organization stack does not derive from the toggle: add `inspector2.<dns suffix>` to `additional_aws_service_access_principals` in `env/common.hcl` first, or the registration is refused. Inspector is billed per scanned resource once the Audit account enables scanning.
 
 The finding consumers — GuardDuty findings export, Macie classification export, Security Hub finding aggregator and automation rules — reach the member accounts' findings only in the delegated administrator, so `modules/security-org-config` creates them in the Audit account and the management stack passes `manage_finding_consumers = false` here (`security_finding_consumers_in_audit` in `env/common.hcl`, default true). With the default `true` this module creates them in its own account, where they see that account's findings only; the `finding_consumers_in_administrator` check reports that combination when an Audit account is designated. The detector, Security Hub account, standards, disabled controls and the export lifecycle rules of this account stay here either way.
 
@@ -56,6 +56,7 @@ The finding consumers — GuardDuty findings export, Macie classification export
 | `guardduty_export_kms_key_arn` | Key that encrypts the exported findings. Required as soon as `guardduty_export_frequency` is set; a precondition enforces it | `string` | `""` | no |
 | `guardduty_export_prefix` | Prefix the findings are written under | `string` | `"guardduty/"` | no |
 | `enable_detective` | Enable Detective for investigating findings | `bool` | `false` | no |
+| `enable_inspector` | Designate the Audit account as the Inspector delegated administrator. Scanning is enabled from that account (`modules/security-org-config`) and billed per scanned resource. Requires `inspector2.<dns suffix>` in `additional_aws_service_access_principals`; the toggle does not add it | `bool` | `false` | no |
 | `enable_audit_manager` | Enable Audit Manager for collecting compliance evidence. Maintenance mode: as of April 30, 2026 AWS refuses new account registrations at apply time (ValidationException); existing registrations keep working and stay managed. Only enable for an account registered before the cutoff — a `check` block warns whenever the toggle is on | `bool` | `false` | no |
 | `ssm_document_share_targets` | Accounts every custom SSM document is shared with. `all` shares them publicly. See [SSM Document Sharing](#ssm-document-sharing) | `list(string)` | `[]` | no |
 | `ssm_documents` | SSM documents to create. `share_targets` per entry adds accounts and organizational units the document is shared with (see [SSM Document Sharing](#ssm-document-sharing)). A `deployment_targets` entry is accepted but reported by a `check` block | `list(object)` | `[]` | no |
@@ -242,6 +243,7 @@ The module creates the resource types below. They are grouped by the file that d
 | `ebs-encryption.tf` | `aws_ebs_encryption_by_default`, `aws_ebs_default_kms_key`, `aws_kms_key`, `aws_kms_alias`, `aws_s3_account_public_access_block` |
 | `firewall-manager.tf` | `aws_fms_policy`, `aws_s3_bucket`, `aws_s3_bucket_versioning`, `aws_s3_bucket_server_side_encryption_configuration`, `aws_s3_bucket_public_access_block`, `aws_iam_role`, `aws_iam_instance_profile`, `aws_iam_role_policy` |
 | `guardduty.tf` | `aws_guardduty_detector`, `aws_guardduty_organization_admin_account`, `aws_guardduty_detector_feature`, `time_sleep`, `aws_guardduty_publishing_destination`, `aws_guardduty_malware_protection_plan`, `aws_iam_role`, `aws_iam_role_policy`, `aws_s3_bucket_lifecycle_configuration`, `aws_lambda_function`, `aws_lambda_invocation` |
+| `inspector.tf` | `aws_organizations_delegated_administrator`, `aws_inspector2_delegated_admin_account` |
 | `kms.tf` | `aws_kms_key`, `aws_kms_alias` |
 | `macie.tf` | `aws_macie2_account`, `aws_macie2_organization_admin_account`, `aws_macie2_classification_export_configuration`, `aws_iam_role`, `aws_iam_role_policy`, `aws_lambda_function`, `aws_lambda_invocation` |
 | `password-policy.tf` | `aws_iam_account_password_policy` |
@@ -338,7 +340,12 @@ Four inputs refine an enabled Macie deployment beyond the service switch:
   discovery (continuous sampling and analysis of S3 objects without manual
   classification jobs). `true` enables it, `false` explicitly disables it,
   `null` (the default) leaves the setting unmanaged. Removing the switch
-  disables the discovery again.
+  disables the discovery again. While Macie is enabled and the value stays
+  `null`, the `macie_automated_discovery_unmanaged` check reports it: Macie
+  turns the discovery on by default for the administrator's organization and
+  bills the objects it analyses, and the module changes nothing then. A
+  warning, not a failure — the plan of a deployment that never set the
+  switch is unchanged.
 - `macie_classification_scope_excluded_buckets` — S3 buckets the automated
   discovery skips, grouped as bucket names per region. The classification
   scope API is regional, so each deployment applies only the entries of its
@@ -830,7 +837,15 @@ one façade. Three consequences are worth knowing before changing a value:
 `guardduty_eks_manage_agent` is a sub-configuration of
 `guardduty_eks_runtime_monitoring`, not a switch of its own: it drives the
 `EKS_ADDON_MANAGEMENT` additional configuration of the runtime monitoring
-detector feature and is only submitted while runtime monitoring is enabled.
+detector feature. The block is submitted in both states of the feature —
+`DISABLED` while runtime monitoring is off, whatever the agent setting says —
+because AWS reports the sub-configuration as `DISABLED` for a disabled feature,
+and a configuration that left the block out showed it being removed on every
+plan while the apply changed nothing. The `RDS_LOGIN_EVENTS` feature carries a
+sub-configuration of its own, `RDS_DATA_RISK`, which AWS enables with the
+feature and which the pinned provider (6.62.0) does not accept as a name; the
+module ignores changes to that feature's `additional_configuration` until a
+provider that knows the name is pinned.
 
 ## Lambda execution log groups
 

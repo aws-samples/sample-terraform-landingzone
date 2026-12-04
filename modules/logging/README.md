@@ -76,6 +76,7 @@ Every resource, the central log bucket included, is created in the account of th
 | `vpc_flow_logs_bucket_lifecycle_rules` | Full lifecycle rule set of the flow log bucket. `null` keeps the rule derived from `vpc_flow_logs_bucket_config` | `list(object)` | `null` | no |
 | `guardduty_export_prefix` | S3 prefix of the GuardDuty PutObject grant in the central log bucket policy. Carries the same value as the security module's `guardduty_export_prefix` — the publishing destination writes where this grant allows | `string` | `"guardduty/"` | no |
 | `finding_export_source_account_ids` | Account ids, besides the deploying account, whose GuardDuty publishing destination and Macie classification export write to the central log bucket — the Audit account when the finding consumers run there. Each id joins the `aws:SourceAccount` condition of the GuardDuty and Macie grants on the bucket policy and the Macie statement of the bucket key. Empty keeps the generated documents unchanged | `list(string)` | `[]` | no |
+| `guardduty_export_reader_role_arns` | IAM role ARNs that create the GuardDuty publishing destination into this bucket from another account — the Audit account's deployer role when the finding consumers run there. `CreatePublishingDestination` to a prefix checks `s3:ListBucket` and `s3:GetObject` for the calling role, which a role of another account gets only from the bucket policy: each ARN is granted `s3:ListBucket` on the bucket limited by `s3:prefix` to `guardduty_export_prefix` and its children, and `s3:GetObject` on the objects under that prefix, in two statements after the generated ones. Empty keeps the generated policy unchanged | `list(string)` | `[]` | no |
 | `guardduty_root_export_cleanup` | Remediation of GuardDuty findings a broken-export workaround wrote to the bucket root. One lifecycle rule per detector account expires the objects under `AWSLogs/<account-id>/GuardDuty/`; empty `account_ids` reads the deploying account. `null` sets no rule | `object` | `null` | no |
 | `control_tower_log_archive_role_arns` | IAM role ARNs of the Control Tower Log Archive account that read the archived logs (`aws-controltower-ReadOnlyExecutionRole`), each granted `kms:Decrypt` on the log bucket key. Set when the key encrypts the centralized logging of a Control Tower landing zone; see [Control Tower centralized logging](#control-tower-centralized-logging). Empty keeps the key policy unchanged | `list(string)` | `[]` | no |
 | `central_log_bucket_policies` | Additional and overriding policies of the central log bucket and its KMS key. `{}` keeps the generated documents | `object` | `{}` | no |
@@ -485,6 +486,19 @@ consumers (publishing destination, classification export) run there. The
 Macie key statement additionally names the export configuration and the
 classification jobs of each account as `aws:SourceArn`. With the empty
 default the documents name the deploying account alone, as before.
+
+The service grants are not enough when the publishing destination is created
+from another account: `CreatePublishingDestination` to a prefix also checks
+`s3:ListBucket` and `s3:GetObject` for the IAM role that calls it, and a role
+of the Audit account gets them on a bucket of the management account only from
+the bucket policy. `guardduty_export_reader_role_arns` adds two statements for
+the listed roles after the generated ones, `GuardDutyExportReaderListBucket`
+(`s3:ListBucket` on the bucket, `s3:prefix` limited to the export prefix and
+its children) and `GuardDutyExportReaderGetObject` (`s3:GetObject` under the
+prefix); both follow `guardduty_export_prefix`. `stacks/management/logging`
+passes the `account_access_role_name` role of every
+`finding_export_source_account_ids` account. Empty, the rendered policy is the
+generated document byte for byte.
 
 ### Control Tower centralized logging
 

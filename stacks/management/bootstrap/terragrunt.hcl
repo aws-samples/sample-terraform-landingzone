@@ -117,4 +117,9 @@ inputs = {
   # carries the bootstrap_ prefix because kms_key_alias is a variable name
   # several modules use; the key in env/common.hcl is kms_key_alias.
   kms_key_alias = local.compliance.locals.bootstrap_kms_key_alias
+
+  # Deletion protection of the DynamoDB lock table. try() keeps a common.hcl
+  # without the key on the module default, false: the protection a lock table
+  # has today, so an existing deployment plans no change.
+  deletion_protection_enabled = try(local.common.locals.deletion_protection_enabled, false)
 }

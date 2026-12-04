@@ -87,6 +87,20 @@ inputs = {
     ? local.accounts.locals.audit_account_id
     : lookup(dependency.accounts.outputs.account_ids, "Audit", "")
   ])
+  # The role that creates the publishing destination from the Audit account is
+  # the one the Audit units assume (account_access_role_name, stacks/audit/*/
+  # cross_account.hcl); CreatePublishingDestination to a prefix checks
+  # s3:ListBucket and s3:GetObject for that role, which it gets only from this
+  # bucket policy. Same account list as above — dependency outputs are not
+  # available to locals, so the lookup is repeated here. Empty before the first
+  # accounts apply: the policy then stays the generated document.
+  guardduty_export_reader_role_arns = [
+    for id in compact([
+      local.accounts.locals.audit_account_id != ""
+      ? local.accounts.locals.audit_account_id
+      : lookup(dependency.accounts.outputs.account_ids, "Audit", "")
+    ]) : "arn:${local.common.locals.partition}:iam::${id}:role/${local.common.locals.account_access_role_name}"
+  ]
   # Source: compliance loader (base.tfvars → loader.hcl)
   enable_elb_log_bucket    = local.compliance.locals.enable_elb_log_bucket
   elb_log_bucket_lifecycle = local.compliance.locals.elb_log_bucket_lifecycle

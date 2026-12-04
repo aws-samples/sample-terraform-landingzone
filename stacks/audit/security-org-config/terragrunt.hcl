@@ -113,6 +113,21 @@ inputs = {
   enable_security_hub = dependency.security.outputs.security_hub_arn != ""
   enable_macie        = local.compliance.locals.filtered_enable_macie
   enable_detective    = try(local.common.locals.enable_detective, false)
+  # What the administrator designation already created. The moment
+  # management/security designates this account as the GuardDuty and Security
+  # Hub organization administrator, AWS enables both services in it, so on a
+  # fresh deployment a detector and a hub exist here before the first apply
+  # and the module's CreateDetector and EnableSecurityHub are refused. true
+  # reads the existing detector and configures the existing hub instead;
+  # false (the module default) creates both as before. Only for a state that
+  # does not already hold them: on one that does, true plans their
+  # destruction (modules/security-org-config/README.md, first note).
+  adopt_existing_guardduty_detector = try(local.common.locals.adopt_existing_guardduty_detector, false)
+  adopt_existing_security_hub       = try(local.common.locals.adopt_existing_security_hub, false)
+  # Inspector in the Audit account: the same key stacks/management/security
+  # reads for the designation; the scan types fall back to the module defaults.
+  enable_inspector     = try(local.common.locals.enable_inspector, false)
+  inspector_scan_types = try(local.common.locals.inspector_scan_types, {})
 
   # Partition awareness
   is_eusc = local.partition == "aws-eusc"

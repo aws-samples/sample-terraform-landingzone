@@ -245,6 +245,36 @@ resource "aws_vpc_endpoint" "interface" {
   })
 }
 
+# Not every service accepts a VPC endpoint policy (DescribeVpcEndpointServices
+# reports VpcEndpointPolicySupported per service; false for a number of
+# session, streaming and dashboard services), and the entry above takes any
+# service label with any policy — a policy on such a service fails at apply
+# only. This lookup asks the service, by the same full name and the Interface
+# type the endpoint sends, for every interface endpoint that resolves to a
+# non-empty policy and for no other entry: a configuration without endpoint
+# policies makes no extra API call. A top-level data source, not one scoped to
+# the check block: a scoped data source takes no for_each.
+data "aws_vpc_endpoint_service" "interface_policy" {
+  for_each = {
+    for key, ep in local.interface_endpoint_map : key => ep
+    if ep.resolved_policy != ""
+  }
+
+  service_name = each.value.service_name != null ? each.value.service_name : "${local.endpoint_prefix}.${local.region}.${each.value.service}"
+  service_type = "Interface"
+}
+
+# A warning, not an error: the plan stays as configured, the operator decides
+# whether to drop the policy or the endpoint.
+check "interface_endpoint_policy_supported" {
+  assert {
+    condition = alltrue([
+      for svc in data.aws_vpc_endpoint_service.interface_policy : svc.vpc_endpoint_policy_supported
+    ])
+    error_message = "These interface endpoints carry a policy on a service that accepts no endpoint policy, and their apply fails: ${join(", ", [for key, svc in data.aws_vpc_endpoint_service.interface_policy : key if !svc.vpc_endpoint_policy_supported])}. Remove policy and policy_name from these entries."
+  }
+}
+
 # =============================================================================
 # Central Interface Endpoints — hosted zone and alias per endpoint
 # =============================================================================

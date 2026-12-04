@@ -8,6 +8,7 @@ Creates S3 bucket and DynamoDB table for Terraform remote state with optional KM
 |------|-------------|------|---------|----------|
 | `state_bucket_name` | S3 bucket name for Terraform state | `string` | — | yes |
 | `lock_table_name` | DynamoDB table name | `string` | `"terraform-locks"` | no |
+| `deletion_protection_enabled` | DynamoDB deletion protection on the lock table | `bool` | `false` | no |
 | `kms_key_alias` | KMS key alias (empty = AES256) | `string` | `""` | no |
 
 With `kms_key_alias` set, the module-managed KMS key encrypts the state bucket
@@ -15,6 +16,12 @@ With `kms_key_alias` set, the module-managed KMS key encrypts the state bucket
 one trust domain, no additional key). Without an alias, the bucket uses AES256
 and the lock table keeps the DynamoDB service default (AWS-owned key). On an
 existing deployment, setting the alias re-encrypts the lock table in place.
+
+With `deletion_protection_enabled = true`, DynamoDB refuses to delete the lock
+table, whether by `terraform destroy` or by a console click, until the switch
+is applied off again. The module sets no `prevent_destroy` lifecycle rule, so
+turning the switch off and applying is the whole procedure before a destroy.
+The default `false` leaves an existing deployment's plan unchanged.
 
 ## Outputs
 

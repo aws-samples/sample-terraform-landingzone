@@ -40,6 +40,10 @@ locals {
   state_backend     = "local"
   state_bucket_name = "your-terraform-state-bucket"
   lock_table_name   = "terraform-locks"
+  # Deletion protection of the DynamoDB lock table (default false: the table
+  # goes with a destroy of the bootstrap stack; true makes DynamoDB refuse to
+  # delete it until the flag is cleared again).
+  # deletion_protection_enabled = false
 
   # Cross-account role for assume_role in member accounts. Depends on whether
   # Control Tower actually provisioned the account (not on whether Control
@@ -287,13 +291,16 @@ locals {
   # (config by enable_logging) or from additional_aws_service_access_principals
   # below; otherwise the organization plan is refused.
   # GuardDuty, Security Hub, Macie and Access Analyzer are registered by
-  # stacks/management/security; do not list them here.
+  # stacks/management/security; do not list them here. Malware Protection for
+  # EC2 (malware-protection.guardduty.<suffix>) has no delegated administrator
+  # at all -- Organizations refuses the principal here ("unrecognized service
+  # principal"); its trusted access is derived by stacks/management/organization
+  # (guardduty_malware_protection_trusted_access below).
   # Example:
   # service_access_principals = [
   #   { service_principal = "fms.${local.dns_suffix}", account_id = "__AUDIT_ACCOUNT_ID__" },
   #   { service_principal = "ec2.${local.dns_suffix}", account_id = "__NETWORK_ACCOUNT_ID__" },
   #   { service_principal = "config.${local.dns_suffix}", account_id = "__AUDIT_ACCOUNT_ID__" },
-  #   { service_principal = "malware-protection.guardduty.${local.dns_suffix}", account_id = "__AUDIT_ACCOUNT_ID__" },
   #   { service_principal = "sso.${local.dns_suffix}", account_id = "__SHARED_SERVICES_ACCOUNT_ID__" },
   #   # Optional: when IPAM is configured
   #   { service_principal = "ipam.${local.dns_suffix}", account_id = "__NETWORK_ACCOUNT_ID__" },
@@ -304,8 +311,9 @@ locals {
   service_access_principals = []
   # Trusted access beyond the module toggles. stacks/management/organization
   # derives aws_service_access_principals from enable_logging, enable_security
-  # (with enable_detective / enable_audit_manager), enable_macie and
-  # enable_central_root_management; the organization owns the
+  # (with enable_detective / enable_audit_manager and, for Malware Protection
+  # for EC2, enable_guardduty with guardduty_features.ebs_malware_protection),
+  # enable_macie and enable_central_root_management; the organization owns the
   # COMPLETE list and an apply with an empty one would disable trusted access
   # for every service. Use this key to adopt an existing organization's full
   # trusted-access list (`aws organizations list-aws-service-access-for-organization`
@@ -318,6 +326,15 @@ locals {
   #   "sso.${local.dns_suffix}",
   # ]
   additional_aws_service_access_principals = []
+  # Trusted access for Malware Protection for EC2
+  # (malware-protection.guardduty.<suffix>). Auto-enabling the EBS malware
+  # feature for the organization's members (stacks/audit/security-org-config)
+  # needs it, and only the management account may grant it, so
+  # stacks/management/organization adds the principal while enable_security,
+  # enable_guardduty and guardduty_features.ebs_malware_protection (module
+  # default true) are on. null keeps that derivation; false leaves the
+  # principal out, true adds it whatever the toggles say.
+  guardduty_malware_protection_trusted_access = null
   # Policy types beyond the policy lists. The organization owns the COMPLETE
   # list of enabled policy types, so an adopted organization loses every type
   # nothing here names on the next apply. Read the current types with
@@ -494,6 +511,18 @@ locals {
   enable_macie           = false
   enable_access_analyzer = true
   enable_detective       = true
+  # Amazon Inspector: stacks/management/security designates the Audit account
+  # as the delegated administrator, stacks/audit/security-org-config enables
+  # the scan types below there and auto-enables them for the accounts that
+  # join the organization afterwards. Billed per scanned resource (EC2
+  # instances, ECR images, Lambda functions). Unlike the toggles above, this
+  # one does NOT add the trusted access: list "inspector2.${local.dns_suffix}"
+  # in additional_aws_service_access_principals before setting it to true, or
+  # the registration is refused.
+  enable_inspector = false
+  # Scan types the Audit account enables and auto-enables (module defaults
+  # shown; lambda_code needs lambda, at least one must be true).
+  # inspector_scan_types = { ec2 = true, ecr = true, lambda = false, lambda_code = false }
   # Audit Manager is in maintenance mode: as of April 30, 2026 AWS refuses
   # NEW account registrations (and registrations in new regions) with a
   # ValidationException at apply time, so a fresh deployment with this toggle
@@ -516,6 +545,19 @@ locals {
   # today's layout in the management account. A deployment without an Audit
   # account keeps the consumers in the management account either way.
   security_finding_consumers_in_audit = true
+  # What the administrator designation already created in the Audit account.
+  # The moment stacks/management/security designates it as the GuardDuty and
+  # Security Hub organization administrator, AWS enables both services there:
+  # a detector and a hub subscription exist before stacks/audit/security-org-config
+  # runs for the first time, and its CreateDetector and EnableSecurityHub are
+  # refused. true makes that unit read the existing detector and configure the
+  # existing hub instead of creating them; false (the default when the key is
+  # absent) creates both as before. Set them to true for a fresh deployment,
+  # and never for a state that already holds the detector and the hub the
+  # unit created: there true plans their destruction, which disables both
+  # services in the Audit account (modules/security-org-config/README.md).
+  # adopt_existing_guardduty_detector = false
+  # adopt_existing_security_hub       = false
 
   security_hub_standards = [
     "aws-foundational-security-best-practices/v/1.0.0",

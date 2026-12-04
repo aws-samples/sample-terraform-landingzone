@@ -102,6 +102,13 @@ run "default_configuration" {
     error_message = "Lock table hash key must be LockID."
   }
 
+  # The default keeps the lock table deletable: a deployment that applied the
+  # previous release and does not set the switch plans no change.
+  assert {
+    condition     = aws_dynamodb_table.lock.deletion_protection_enabled == false
+    error_message = "Deletion protection on the lock table must be off by default."
+  }
+
   assert {
     condition     = aws_s3_bucket_versioning.state.versioning_configuration[0].status == "Enabled"
     error_message = "State bucket versioning must be enabled."
@@ -185,6 +192,26 @@ run "custom_configuration" {
   assert {
     condition     = one(aws_dynamodb_table.lock.server_side_encryption).enabled == true
     error_message = "With a KMS alias the lock table must declare server_side_encryption with enabled = true."
+  }
+}
+
+# -----------------------------------------------------------------------------
+# Scenario 3b: Lock table deletion protection — the switch reaches the table
+#
+# DynamoDB refuses DeleteTable while deletion protection is on, so a destroy
+# of the bootstrap unit must first apply the switch off. The module never
+# sets prevent_destroy: that would stop the operator's own destroy too.
+# -----------------------------------------------------------------------------
+run "lock_table_deletion_protection_on" {
+  command = plan
+
+  variables {
+    deletion_protection_enabled = true
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.lock.deletion_protection_enabled == true
+    error_message = "deletion_protection_enabled = true must turn deletion protection on for the lock table."
   }
 }
 

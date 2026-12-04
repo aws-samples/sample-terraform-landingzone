@@ -46,12 +46,17 @@ locals {
   session_manager_lifecycle_rules     = coalesce(var.session_manager_lifecycle_rules, [])
 }
 
-# --- Precondition: audit_account_id should be set for real deployments ---
+# --- Check: audit_account_id is set where the delegation is made ---
+# The module cannot see which unit calls it, so the one warning names both
+# cases: in stacks/management/security an empty id is a misconfiguration (no
+# delegated administrator is registered); in stacks/audit/security-config the
+# stack sets it empty on purpose, because the registrations are accepted only
+# from the management account, and the warning is expected on every plan.
 
 check "audit_account_configured" {
   assert {
     condition     = var.audit_account_id != ""
-    error_message = "audit_account_id is empty. Security delegation will be skipped. Set the account ID in env/accounts.hcl or ensure the accounts module has created the Audit account."
+    error_message = "audit_account_id is empty, so no delegated-administrator registration is made from this account. In stacks/management/security this means the Audit account is not resolved: set audit_account_id in env/accounts.hcl or let the accounts stack create the Audit account. In stacks/audit/security-config the empty value is set on purpose and this warning is expected: the registrations belong to the management unit."
   }
 }
 

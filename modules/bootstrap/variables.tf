@@ -21,6 +21,12 @@ variable "lock_table_name" {
   }
 }
 
+variable "deletion_protection_enabled" {
+  description = "Turn on DynamoDB deletion protection for the lock table. DynamoDB then refuses to delete the table until the switch is applied off again; the state bucket is unaffected. Off by default so an existing deployment plans no change."
+  type        = bool
+  default     = false
+}
+
 variable "kms_key_alias" {
   description = "Optional KMS key alias for SSE-KMS encryption (empty = no custom key)"
   type        = string

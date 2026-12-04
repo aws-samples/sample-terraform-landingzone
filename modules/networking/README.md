@@ -878,6 +878,16 @@ Interface endpoints take the same `service_name` override per entry, plus:
 | `central` | Declares a centralized endpoint: the endpoint stops claiming the service's private DNS name, and the module creates a private hosted zone with an apex alias record pointing at the endpoint instead |
 | `hosted_zone_name` | Overrides the zone name of a central endpoint; without it the zone derives `<service>.<region>.<dns suffix>`, or the service's own name with `endpoint_zone_name_map_enabled` (see [Central endpoint zone names](#central-endpoint-zone-names)). Needs `central = true` |
 
+Not every service accepts a VPC endpoint policy (`aws ec2
+describe-vpc-endpoint-services` reports `VpcEndpointPolicySupported` per
+service; a number of session, streaming and dashboard services answer false),
+and a policy on such a service fails at apply only. For every interface
+endpoint that carries a `policy` or `policy_name` the module reads the service
+(`aws_vpc_endpoint_service`, by the full name and the Interface type the
+endpoint sends), and the check block `interface_endpoint_policy_supported`
+warns at plan time about each service that takes none. The warning changes
+nothing in the plan; an entry without a policy causes no lookup.
+
 Consumer VPCs resolve the service to a central endpoint once they are
 associated with its zone — in the same account through additional zone
 associations, across accounts through the association authorization pattern

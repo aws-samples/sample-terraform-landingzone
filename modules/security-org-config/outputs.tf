@@ -1,6 +1,6 @@
 output "guardduty_detector_id" {
-  description = "GuardDuty detector ID in the Audit account"
-  value       = var.enable_guardduty ? aws_guardduty_detector.this[0].id : null
+  description = "GuardDuty detector ID in the Audit account (the adopted or the created detector)"
+  value       = local.guardduty_detector_id
 }
 
 output "guardduty_org_configuration_id" {

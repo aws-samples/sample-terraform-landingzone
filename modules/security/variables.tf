@@ -1131,6 +1131,14 @@ variable "enable_detective" {
   default     = false
 }
 
+# --- Inspector ---
+
+variable "enable_inspector" {
+  description = "Designate the Audit account as the Amazon Inspector delegated administrator for the organization. The scanning itself is enabled from that account (security-org-config module) and is billed per scanned resource. Requires inspector2.<dns suffix> in the organization's trusted access (additional_aws_service_access_principals); the toggle does not add it."
+  type        = bool
+  default     = false
+}
+
 # --- Audit Manager ---
 
 variable "enable_audit_manager" {

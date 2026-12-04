@@ -56,7 +56,10 @@
 #                         managed zone and the key algorithm choice, 3ao
 #                         plain certificate requests leaving the plan
 #                         unchanged, 3ap a validation zone carrying a VPC
-#                         reported by its check block)
+#                         reported by its check block, 3aq the endpoint
+#                         policy support check: a service lookup only for
+#                         interface endpoints with a policy, a warning on a
+#                         service that takes none)
 #   4. Validation      — invalid input rejected via expect_failures
 #
 # Scenarios 3g to 3m hold the stack pass-through of 21 module variables that
@@ -91,6 +94,16 @@ mock_provider "aws" {
     target = data.aws_region.current
     values = {
       region = "eu-central-1"
+    }
+  }
+
+  # The mock answers a bool with false, which would make every endpoint policy
+  # look unsupported; the services of these tests accept one unless a run says
+  # otherwise (scenario 3aq).
+  override_data {
+    target = data.aws_vpc_endpoint_service.interface_policy
+    values = {
+      vpc_endpoint_policy_supported = true
     }
   }
 }
@@ -1496,6 +1509,177 @@ run "networking_custom_endpoint_policies" {
   # An endpoint without policy and without policy_name keeps the AWS default
   # policy; that value is only known after apply, so only its creation is
   # asserted here (see the count assertion above).
+}
+
+# -----------------------------------------------------------------------------
+# 3aq. Endpoint policy support check
+# -----------------------------------------------------------------------------
+# Not every service accepts a VPC endpoint policy; a policy on such a service
+# fails at apply only. The module looks the service up for every interface
+# endpoint that resolves to a policy, and the check block warns when the
+# service takes none. The mock_provider block answers "supported" for all of
+# them; the second run overrides one service to "not supported".
+
+run "networking_endpoint_policy_lookup_only_for_entries_with_a_policy" {
+  command = plan
+
+  variables {
+    vpcs = [
+      {
+        name         = "hub"
+        cidr         = "10.0.0.0/16"
+        account_name = "network"
+        subnets = [
+          {
+            name              = "private-a"
+            cidr              = "10.0.2.0/24"
+            availability_zone = "eu-central-1a"
+            type              = "private"
+          }
+        ]
+        interface_endpoints = [
+          {
+            service      = "ssm"
+            subnet_names = ["private-a"]
+            policy_name  = "restrict-to-organization"
+          },
+          {
+            service      = "kms"
+            subnet_names = ["private-a"]
+            policy       = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"kms:Decrypt\",\"Resource\":\"*\"}]}"
+          },
+          {
+            service      = "ec2messages"
+            subnet_names = ["private-a"]
+          },
+        ]
+      }
+    ]
+
+    endpoint_policies = [
+      {
+        name   = "restrict-to-organization"
+        policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"*\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:PrincipalOrgID\":\"o-abcd1234567\"}}}]}"
+      }
+    ]
+  }
+
+  assert {
+    condition     = keys(data.aws_vpc_endpoint_service.interface_policy) == ["hub.kms", "hub.ssm"]
+    error_message = "The service lookup must run for the interface endpoints that carry a policy (named or inline) and for no other entry."
+  }
+
+  assert {
+    condition     = data.aws_vpc_endpoint_service.interface_policy["hub.ssm"].service_name == "com.amazonaws.eu-central-1.ssm"
+    error_message = "The lookup must ask for the full service name the endpoint itself sends."
+  }
+
+  assert {
+    condition     = alltrue([for svc in data.aws_vpc_endpoint_service.interface_policy : svc.service_type == "Interface"])
+    error_message = "The lookup must name the Interface type, so a service that exists as Gateway and Interface (s3, dynamodb) resolves to one entry."
+  }
+}
+
+run "networking_endpoint_policy_on_a_service_that_takes_none_warns" {
+  command = plan
+
+  variables {
+    vpcs = [
+      {
+        name         = "hub"
+        cidr         = "10.0.0.0/16"
+        account_name = "network"
+        subnets = [
+          {
+            name              = "private-a"
+            cidr              = "10.0.2.0/24"
+            availability_zone = "eu-central-1a"
+            type              = "private"
+          }
+        ]
+        interface_endpoints = [
+          {
+            service      = "ssm"
+            subnet_names = ["private-a"]
+            policy_name  = "restrict-to-organization"
+          },
+          {
+            service      = "kms"
+            subnet_names = ["private-a"]
+            policy       = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"kms:Decrypt\",\"Resource\":\"*\"}]}"
+          },
+          {
+            service      = "ec2messages"
+            subnet_names = ["private-a"]
+          },
+        ]
+      }
+    ]
+
+    endpoint_policies = [
+      {
+        name   = "restrict-to-organization"
+        policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"*\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:PrincipalOrgID\":\"o-abcd1234567\"}}}]}"
+      }
+    ]
+  }
+
+  override_data {
+    target = data.aws_vpc_endpoint_service.interface_policy["hub.kms"]
+    values = {
+      vpc_endpoint_policy_supported = false
+    }
+  }
+
+  assert {
+    condition     = length(aws_vpc_endpoint.interface) == 3
+    error_message = "The warning must leave the plan intact: every configured interface endpoint is still created."
+  }
+
+  assert {
+    condition     = can(regex("kms:Decrypt", aws_vpc_endpoint.interface["hub.kms"].policy))
+    error_message = "The warning must not strip the policy from the endpoint; what to do about it is the operator's call."
+  }
+
+  expect_failures = [check.interface_endpoint_policy_supported]
+}
+
+run "networking_endpoint_without_policy_makes_no_service_lookup" {
+  command = plan
+
+  variables {
+    vpcs = [
+      {
+        name         = "hub"
+        cidr         = "10.0.0.0/16"
+        account_name = "network"
+        subnets = [
+          {
+            name              = "private-a"
+            cidr              = "10.0.2.0/24"
+            availability_zone = "eu-central-1a"
+            type              = "private"
+          }
+        ]
+        interface_endpoints = [
+          {
+            service      = "ssm"
+            subnet_names = ["private-a"]
+          },
+        ]
+      }
+    ]
+  }
+
+  assert {
+    condition     = length(data.aws_vpc_endpoint_service.interface_policy) == 0
+    error_message = "An interface endpoint without a policy must cause no service lookup: the plan of such a configuration makes no extra API call."
+  }
+
+  assert {
+    condition     = length(aws_vpc_endpoint.interface) == 1
+    error_message = "The endpoint without a policy is created as before."
+  }
 }
 
 # -----------------------------------------------------------------------------

@@ -75,6 +75,18 @@ resource "aws_guardduty_detector_feature" "rds_protection" {
   detector_id = aws_guardduty_detector.this[0].id
   name        = "RDS_LOGIN_EVENTS"
   status      = var.guardduty_rds_protection ? "ENABLED" : "DISABLED"
+
+  # With login events enabled AWS reports a sub-configuration RDS_DATA_RISK as
+  # ENABLED. The provider pinned by the lock file (6.62.0) accepts only
+  # EKS_ADDON_MANAGEMENT, ECS_FARGATE_AGENT_MANAGEMENT and EC2_AGENT_MANAGEMENT
+  # as additional_configuration names, so the block cannot be declared, and
+  # without it every plan removes the sub-configuration while the apply changes
+  # nothing (AWS keeps it enabled). The sub-configuration is left to AWS until
+  # a provider that knows the name is pinned; then it is declared here and this
+  # exception removed.
+  lifecycle {
+    ignore_changes = [additional_configuration]
+  }
 }
 
 # --- GuardDuty EKS Runtime Monitoring ---
@@ -88,18 +100,18 @@ resource "aws_guardduty_detector_feature" "eks_runtime_monitoring" {
 
   # Agent management is a sub-configuration of the runtime monitoring feature,
   # not a feature of its own: EKS_ADDON_MANAGEMENT is the additional
-  # configuration the pinned provider (6.39.0) accepts here, and it carries
+  # configuration the provider accepts here, and it carries
   # var.guardduty_eks_manage_agent, so choosing manual agent deployment takes
-  # effect. The block is
-  # only emitted while runtime monitoring itself is on — AWS has nothing to
-  # manage for a disabled feature, and the sub-configuration would otherwise
-  # appear in every plan that leaves the feature off.
-  dynamic "additional_configuration" {
-    for_each = var.guardduty_eks_runtime_monitoring ? [1] : []
-    content {
-      name   = "EKS_ADDON_MANAGEMENT"
-      status = var.guardduty_eks_manage_agent ? "ENABLED" : "DISABLED"
-    }
+  # effect. The block is emitted in both states of the feature: AWS reports the
+  # sub-configuration as DISABLED for a disabled feature, so a configuration
+  # that leaves the block out differs from the refreshed state on every plan
+  # ("- additional_configuration { EKS_ADDON_MANAGEMENT, DISABLED -> null }")
+  # while every apply changes nothing. An ENABLED add-on is submitted only with
+  # the feature on — AWS drops it silently otherwise, which would reopen the
+  # same diff.
+  additional_configuration {
+    name   = "EKS_ADDON_MANAGEMENT"
+    status = var.guardduty_eks_runtime_monitoring && var.guardduty_eks_manage_agent ? "ENABLED" : "DISABLED"
   }
 }
 

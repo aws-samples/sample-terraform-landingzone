@@ -112,6 +112,7 @@
       "Effect": "Allow",
       "Action": [
         "guardduty:CreateDetector",
+        "guardduty:ListDetectors",
         "guardduty:GetDetector",
         "guardduty:UpdateDetector",
         "guardduty:DeleteDetector",

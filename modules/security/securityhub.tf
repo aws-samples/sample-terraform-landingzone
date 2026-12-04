@@ -43,6 +43,15 @@ resource "aws_securityhub_standards_subscription" "this" {
 
   standards_arn = "${local.arn_prefix}:securityhub:${local.region}::standards/${each.key}"
 
+  # On a hub enabled in the same run a standard stays PENDING for longer than
+  # the provider's default wait of 3 minutes (measured on a fresh deployment:
+  # READY within 4 minutes of EnableSecurityHub, the 3-minute wait already
+  # expired and the subscription tainted). The timeout is held in the private
+  # state of the resource, so adding it plans no change.
+  timeouts {
+    create = "15m"
+  }
+
   depends_on = [aws_securityhub_account.this]
 }
 
@@ -89,6 +98,11 @@ resource "aws_securityhub_standards_subscription" "config" {
   } : {}
 
   standards_arn = "${local.arn_prefix}:securityhub:${local.region}::standards/${each.value.standard_arn_suffix}"
+
+  # Same wait as aws_securityhub_standards_subscription.this above.
+  timeouts {
+    create = "15m"
+  }
 
   depends_on = [aws_securityhub_account.this]
 }

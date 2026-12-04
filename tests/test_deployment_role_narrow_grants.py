@@ -75,6 +75,8 @@ NEEDS = {
     "aws_guardduty_detector": ["guardduty:CreateDetector", "guardduty:GetDetector", "guardduty:UpdateDetector",
                                "guardduty:DeleteDetector"] + _GD_TAGS,
     "aws_guardduty_detector_feature": ["guardduty:GetDetector", "guardduty:UpdateDetector"],
+    # the account's single detector, read without an id (adopt_existing_guardduty_detector)
+    "data.aws_guardduty_detector": ["guardduty:ListDetectors", "guardduty:GetDetector"],
     "aws_guardduty_organization_admin_account": ["guardduty:" + a for a in _ORG_ADMIN],
     "aws_guardduty_organization_configuration": _GD_ORG_CONFIG,
     "aws_guardduty_organization_configuration_feature": _GD_ORG_CONFIG,
@@ -318,3 +320,42 @@ def test_narrow_document_fits_the_iam_inline_policy_limit():
         assert len(compact) <= IAM_INLINE_POLICY_LIMIT, (
             "%s renders to %d characters, over the IAM inline-policy limit of %d -- PutRolePolicy would refuse it"
             % (path.name, len(compact), IAM_INLINE_POLICY_LIMIT))
+
+
+README = POLICIES / "README.md"
+README_ROW_RE = re.compile(r"^\|\s*`(?P<sid>\w+)`\s*\|\s*`(?P<service>[\w-]+)`\s*\|[^|]*\|\s*(?P<count>\d+)\s*\|", re.MULTILINE)
+README_SIZE_RE = re.compile(r"The compact document is (\d+) characters \(IAM inline-policy limit (\d+)\)")
+
+
+def test_readme_counts_equal_the_narrow_document():
+    """The README's per-prefix action counts and compact size are measured, not remembered.
+
+    Each table row names a statement, a service prefix and the number of
+    actions of that prefix the narrow document grants in that statement; the
+    closing paragraph names the compact rendering's length. Both went stale
+    twice as grants were added. Measured here the way the limit test measures:
+    ``len(json.dumps(doc, separators=(",", ":")))`` for the size, and the
+    actions of the statement whose prefix matches for each row.
+    """
+    doc = _load(NARROW)
+    text = README.read_text(encoding="utf-8")
+    rows = README_ROW_RE.findall(text)
+    assert rows, "%s: no `statement` | `prefix` | ... | <count> | rows found" % README.name
+    problems = []
+    for sid, service, count in rows:
+        statements = [st for st in doc["Statement"] if st.get("Sid") == sid]
+        assert statements, "%s: statement %s is not in %s" % (README.name, sid, NARROW.name)
+        measured = sum(1 for st in statements for a in _actions(st) if _service(a) == service)
+        if measured != int(count):
+            problems.append("%s/%s: README says %s actions, the document grants %d" % (sid, service, count, measured))
+    assert set(s for _, s, _ in rows) == IN_SCOPE_SERVICES, (
+        "%s: the table rows cover %s, the in-scope prefixes are %s"
+        % (README.name, sorted(s for _, s, _ in rows), sorted(IN_SCOPE_SERVICES)))
+    size = README_SIZE_RE.search(text)
+    assert size, "%s: no 'The compact document is N characters (IAM inline-policy limit L)' sentence" % README.name
+    compact = len(json.dumps(doc, separators=(",", ":")))
+    if int(size.group(1)) != compact:
+        problems.append("compact size: README says %s characters, the document renders to %d" % (size.group(1), compact))
+    if int(size.group(2)) != IAM_INLINE_POLICY_LIMIT:
+        problems.append("limit: README says %s, the test holds %d" % (size.group(2), IAM_INLINE_POLICY_LIMIT))
+    assert not problems, "%s is stale against %s:\n%s" % (README.name, NARROW.name, "\n".join(problems))

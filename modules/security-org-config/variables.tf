@@ -10,6 +10,18 @@ variable "enable_security_hub" {
   default     = false
 }
 
+variable "adopt_existing_guardduty_detector" {
+  description = "Use the GuardDuty detector that already exists in this account instead of creating one. AWS enables GuardDuty in the delegated administrator account the moment the management account designates it, so on a fresh deployment a detector exists here before this module runs and CreateDetector is refused. true reads that detector (the account's single one) and attaches the features, the organization configuration, the members and the export to it; its own settings (the publishing frequency) stay as they are and a differing guardduty_export_frequency is reported by a check. false (the default) creates the detector as before. Switch it on only for a state that does not hold aws_guardduty_detector.this[0]: on a state that does, the plan destroys the module's detector, which disables GuardDuty in this account."
+  type        = bool
+  default     = false
+}
+
+variable "adopt_existing_security_hub" {
+  description = "Use the Security Hub subscription that already exists in this account instead of enabling it. AWS enables Security Hub in the delegated administrator account the moment the management account designates it, so on a fresh deployment the hub exists here before this module runs and EnableSecurityHub is refused. true creates no aws_securityhub_account and configures the organization configuration, the standards and the consumers on the existing hub; which standards the designation subscribed is not read. false (the default) enables Security Hub as before. Switch it on only for a state that does not hold aws_securityhub_account.this[0]: on a state that does, the plan disables Security Hub in this account."
+  type        = bool
+  default     = false
+}
+
 variable "enable_macie" {
   description = "Enable Macie org-wide configuration from the Audit account"
   type        = bool
@@ -20,6 +32,33 @@ variable "enable_detective" {
   description = "Enable Detective org-wide configuration from the Audit account"
   type        = bool
   default     = false
+}
+
+variable "enable_inspector" {
+  description = "Enable Amazon Inspector in the Audit account (the delegated administrator the security module designates) and auto-enable the scan types of inspector_scan_types for the accounts that join the organization. Billed per scanned resource in every account it reaches."
+  type        = bool
+  default     = false
+}
+
+variable "inspector_scan_types" {
+  description = "Inspector scan types the administrator enables in its own account and auto-enables for new member accounts: ec2 (instances), ecr (container images), lambda (function standard scanning), lambda_code (function code scanning, needs lambda). At least one must be on. Read only while enable_inspector is true."
+  type = object({
+    ec2         = optional(bool, true)
+    ecr         = optional(bool, true)
+    lambda      = optional(bool, false)
+    lambda_code = optional(bool, false)
+  })
+  default = {}
+
+  validation {
+    condition     = var.inspector_scan_types.ec2 || var.inspector_scan_types.ecr || var.inspector_scan_types.lambda || var.inspector_scan_types.lambda_code
+    error_message = "inspector_scan_types must switch on at least one scan type — Inspector cannot be enabled with none."
+  }
+
+  validation {
+    condition     = !var.inspector_scan_types.lambda_code || var.inspector_scan_types.lambda
+    error_message = "inspector_scan_types.lambda_code needs inspector_scan_types.lambda — Inspector scans function code only where standard Lambda scanning is on."
+  }
 }
 
 variable "is_eusc" {

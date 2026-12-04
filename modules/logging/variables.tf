@@ -1904,6 +1904,25 @@ variable "finding_export_source_account_ids" {
   }
 }
 
+variable "guardduty_export_reader_role_arns" {
+  description = "IAM role ARNs that create the GuardDuty publishing destination into this bucket from another account — the Audit account's deployer role when the finding consumers run there. CreatePublishingDestination to a prefix checks s3:ListBucket and s3:GetObject for the calling role, and a role of another account can only get them from the bucket policy: each ARN is granted s3:ListBucket on the bucket limited by s3:prefix to guardduty_export_prefix and its children, and s3:GetObject on the objects under that prefix, in two statements after the generated ones. Empty keeps the generated policy unchanged."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for arn in var.guardduty_export_reader_role_arns :
+      can(regex("^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", arn))
+    ])
+    error_message = "Every guardduty_export_reader_role_arns entry must be an IAM role ARN (arn:<partition>:iam::<account-id>:role/<name>) — it becomes a principal of the central log bucket policy."
+  }
+
+  validation {
+    condition     = length(distinct(var.guardduty_export_reader_role_arns)) == length(var.guardduty_export_reader_role_arns)
+    error_message = "guardduty_export_reader_role_arns must not contain duplicates."
+  }
+}
+
 variable "control_tower_log_archive_role_arns" {
   description = "IAM role ARNs of the Control Tower Log Archive account that read the archived logs — aws-controltower-ReadOnlyExecutionRole of that account, which the Audit account's aws-controltower-AuditReadOnlyRole assumes. Each ARN is granted kms:Decrypt on the log bucket key in one statement; set it when this key encrypts the centralized logging of a Control Tower landing zone (the control-tower module's centralized_logging_kms_key_arn) and apply this module before the landing zone update. Empty keeps the generated key policy unchanged."
   type        = list(string)

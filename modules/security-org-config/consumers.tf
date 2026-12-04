@@ -40,7 +40,7 @@ locals {
 resource "aws_guardduty_publishing_destination" "this" {
   count = var.enable_guardduty && var.guardduty_export_frequency != null && var.central_log_bucket_name != "" ? 1 : 0
 
-  detector_id      = aws_guardduty_detector.this[0].id
+  detector_id      = local.guardduty_detector_id
   destination_arn  = local.guardduty_export_destination_arn
   destination_type = "S3"
   kms_key_arn      = var.guardduty_export_kms_key_arn

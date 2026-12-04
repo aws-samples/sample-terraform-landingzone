@@ -129,6 +129,16 @@ resource "aws_organizations_account" "this" {
     each.value.description != "" ? { Description = each.value.description } : {},
   )
 
+  # The destroy of an account (CloseAccount with close_on_deletion) waits for
+  # the account to leave ACTIVE; measured on a live close, SUSPENDED arrived
+  # between 10 and 11 minutes after the call, past the provider's default wait
+  # of 10 minutes, so the run failed although the account was closing. The
+  # timeout is held in the private state of the resource, so adding it plans
+  # no change.
+  timeouts {
+    delete = "20m"
+  }
+
   lifecycle {
     ignore_changes = [role_name, iam_user_access_to_billing]
 

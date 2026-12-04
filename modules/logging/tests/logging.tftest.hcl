@@ -616,6 +616,176 @@ run "export_source_account_invalid_rejected" {
 }
 
 # -----------------------------------------------------------------------------
+# 2f'''. The role that creates the GuardDuty export from another account can
+# list and read the export prefix
+# -----------------------------------------------------------------------------
+# CreatePublishingDestination to a prefix checks s3:ListBucket and s3:GetObject
+# for the IAM role that CALLS it (GuardDuty user guide, "Exporting findings",
+# step 1). With the finding consumers in the Audit account that caller is the
+# Audit deployer role and the bucket sits in another account, so only the
+# bucket policy can grant it. Without role ARNs the rendered policy is
+# byte-identical to the generated document.
+run "regression_default_policy_is_the_generated_document_byte_for_byte" {
+  command = plan
+
+  override_resource {
+    target          = aws_s3_bucket.central_logs
+    override_during = plan
+    values = {
+      arn = "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1"
+    }
+  }
+
+  assert {
+    condition     = aws_s3_bucket_policy.central_logs.policy == jsonencode(local.central_log_bucket_base_policy)
+    error_message = "Without guardduty_export_reader_role_arns and without attachments the central log bucket policy must be exactly the generated document — an existing deployment plans no change."
+  }
+
+  assert {
+    condition     = length(local.guardduty_export_reader_statements) == 0
+    error_message = "Without guardduty_export_reader_role_arns no reader statement may be rendered."
+  }
+}
+
+run "guardduty_export_reader_roles_can_list_and_read_the_export_prefix" {
+  command = plan
+
+  override_resource {
+    target          = aws_s3_bucket.central_logs
+    override_during = plan
+    values = {
+      arn = "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1"
+    }
+  }
+
+  variables {
+    guardduty_export_reader_role_arns = ["arn:aws:iam::333333333333:role/OrganizationAccountAccessRole"]
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_s3_bucket_policy.central_logs.policy).Statement) == length(local.central_log_bucket_base_policy.Statement) + 2
+    error_message = "One reader role must add exactly two statements to the central log bucket policy."
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_s3_bucket_policy.central_logs.policy).Statement : s if try(s.Sid, "") == "GuardDutyExportReaderListBucket"][0] == {
+        Sid       = "GuardDutyExportReaderListBucket"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::333333333333:role/OrganizationAccountAccessRole"] }
+        Action    = "s3:ListBucket"
+        Resource  = "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1"
+        Condition = { StringLike = { "s3:prefix" = ["guardduty", "guardduty/*"] } }
+      }
+    )
+    error_message = "The reader role must get s3:ListBucket on the bucket, limited by s3:prefix to the export prefix and its children."
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_s3_bucket_policy.central_logs.policy).Statement : s if try(s.Sid, "") == "GuardDutyExportReaderGetObject"][0] == {
+        Sid       = "GuardDutyExportReaderGetObject"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::333333333333:role/OrganizationAccountAccessRole"] }
+        Action    = "s3:GetObject"
+        Resource  = "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1/guardduty/*"
+      }
+    )
+    error_message = "The reader role must get s3:GetObject on the objects under the export prefix and nothing else."
+  }
+
+  assert {
+    condition     = jsondecode(aws_s3_bucket_policy.central_logs.policy).Statement[length(local.central_log_bucket_base_policy.Statement)].Sid == "GuardDutyExportReaderListBucket"
+    error_message = "The reader statements must follow the generated statements directly, ahead of any operator attachment."
+  }
+}
+
+# The prefix of the reader grant is the configured export prefix, not a literal:
+# an overridden prefix moves the grant, an empty one grants the bucket root
+# (no s3:prefix condition, because a root listing carries no prefix).
+run "guardduty_export_reader_grant_follows_the_export_prefix" {
+  command = plan
+
+  override_resource {
+    target          = aws_s3_bucket.central_logs
+    override_during = plan
+    values = {
+      arn = "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1"
+    }
+  }
+
+  variables {
+    guardduty_export_prefix           = "security/guardduty/"
+    guardduty_export_reader_role_arns = ["arn:aws:iam::333333333333:role/OrganizationAccountAccessRole", "arn:aws:iam::444444444444:role/Deployer"]
+  }
+
+  assert {
+    condition     = local.guardduty_export_reader_statements[0].Condition.StringLike["s3:prefix"] == ["security/guardduty", "security/guardduty/*"]
+    error_message = "The ListBucket condition must follow guardduty_export_prefix."
+  }
+
+  assert {
+    condition     = local.guardduty_export_reader_statements[1].Resource == "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1/security/guardduty/*"
+    error_message = "The GetObject resource must follow guardduty_export_prefix."
+  }
+
+  assert {
+    condition     = local.guardduty_export_reader_statements[1].Principal.AWS == tolist(["arn:aws:iam::333333333333:role/OrganizationAccountAccessRole", "arn:aws:iam::444444444444:role/Deployer"])
+    error_message = "Every reader role ARN must be a principal of both statements, in list order."
+  }
+}
+
+run "guardduty_export_reader_grant_with_empty_prefix_has_no_prefix_condition" {
+  command = plan
+
+  override_resource {
+    target          = aws_s3_bucket.central_logs
+    override_during = plan
+    values = {
+      arn = "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1"
+    }
+  }
+
+  variables {
+    guardduty_export_prefix           = ""
+    guardduty_export_reader_role_arns = ["arn:aws:iam::333333333333:role/OrganizationAccountAccessRole"]
+  }
+
+  assert {
+    condition     = !can(local.guardduty_export_reader_statements[0].Condition)
+    error_message = "With an empty export prefix the ListBucket statement must carry no s3:prefix condition — the export writes to the bucket root."
+  }
+
+  assert {
+    condition     = local.guardduty_export_reader_statements[1].Resource == "arn:aws:s3:::tlz-central-logs-210987654321-eu-central-1/*"
+    error_message = "With an empty export prefix the GetObject resource is every object of the bucket."
+  }
+}
+
+run "guardduty_export_reader_role_arn_invalid_rejected" {
+  command = plan
+
+  variables {
+    guardduty_export_reader_role_arns = ["arn:aws:iam::333333333333:user/alice"]
+  }
+
+  expect_failures = [var.guardduty_export_reader_role_arns]
+}
+
+run "guardduty_export_reader_role_arn_duplicate_rejected" {
+  command = plan
+
+  variables {
+    guardduty_export_reader_role_arns = [
+      "arn:aws:iam::333333333333:role/OrganizationAccountAccessRole",
+      "arn:aws:iam::333333333333:role/OrganizationAccountAccessRole",
+    ]
+  }
+
+  expect_failures = [var.guardduty_export_reader_role_arns]
+}
+
+# -----------------------------------------------------------------------------
 # 2f''. The log bucket key admits the Control Tower read-only role of the
 # Log Archive account
 # -----------------------------------------------------------------------------
