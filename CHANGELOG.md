@@ -3,6 +3,26 @@
 This file lists what changed in the published repository, one section per version, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.46] - 2026-12-17
+
+No change in the published repository; a deployment of 0.5.45 plans no change with this version.
+
+## [0.5.45] - 2026-12-17
+
+### Changed
+
+- The cross-account helper of the stacks (`stacks/*/cross_account.hcl`) exports the assumed
+  role's keys from positional parameters instead of a printf format. The behaviour does not
+  change; a deployment of 0.5.44 plans no change with this version.
+
+## [0.5.44] - 2026-12-16
+
+No change in the published repository; a deployment of 0.5.43 plans no change with this version.
+
+## [0.5.43] - 2026-12-11
+
+No change in the published repository; a deployment of 0.5.42 plans no change with this version.
+
 ## [0.5.42] - 2026-12-04
 
 Version 0.5.41 was never released; its changes are part of this release.

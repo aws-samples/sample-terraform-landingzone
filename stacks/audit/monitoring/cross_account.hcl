@@ -37,7 +37,7 @@ locals {
   ssm_get_cmd = "aws ssm get-parameter --name /tlz/accounts/Audit/id --region ${local.common.locals.region} --query Parameter.Value --output text"
   ssm_command = (
     local.ssm_source_account != ""
-    ? "creds=$(aws sts assume-role --role-arn arn:${local.common.locals.partition}:iam::${local.ssm_source_account}:role/${local.common.locals.account_access_role_name} --role-session-name tlz-ssm-discovery --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text${local.ssm_profile_arg}) && export $(printf 'AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s' $creds) && ${local.ssm_get_cmd}"
+    ? "creds=$(aws sts assume-role --role-arn arn:${local.common.locals.partition}:iam::${local.ssm_source_account}:role/${local.common.locals.account_access_role_name} --role-session-name tlz-ssm-discovery --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text${local.ssm_profile_arg}) && set -- $creds && export AWS_ACCESS_KEY_ID=$1 AWS_SECRET_ACCESS_KEY=$2 AWS_SESSION_TOKEN=$3 && ${local.ssm_get_cmd}"
     : "${local.ssm_get_cmd}${local.ssm_profile_arg}"
   )
 
